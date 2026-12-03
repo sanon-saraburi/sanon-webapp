@@ -2182,7 +2182,7 @@ async function renderRepairPage() {
   <div class="bg-white rounded-xl shadow-sm overflow-hidden">
     <div class="flex items-center justify-between px-4 py-3 border-b">
       <h2 class="font-semibold text-gray-800">ประวัติการซ่อม <span class="text-xs text-gray-400 ml-1">(คลิกแถวเพื่อดูรายละเอียด)</span></h2>
-      ${isManager()?`<button onclick="openAddRepairModal()" class="flex items-center gap-1.5 text-sm px-4 py-2 bg-red-600 text-white rounded-lg hover:bg-red-700">
+      ${(isManager()||canAccess('pm-repair'))?`<button onclick="openAddRepairModal()" class="flex items-center gap-1.5 text-sm px-4 py-2 bg-red-600 text-white rounded-lg hover:bg-red-700">
         <i data-lucide="plus" class="w-4 h-4"></i>บันทึกการซ่อม
       </button>`:''}
     </div>
@@ -2611,7 +2611,7 @@ async function openRepairDetailModal(id) {
       </div>
       ${r.notes?`<div class="text-gray-500 text-xs">${escapeHtml(r.notes)}</div>`:''}
     </div>`,
-    `${isManager()?`<button onclick="closeModal();openEditRepairModal('${id}')" class="px-4 py-2 bg-amber-500 text-white rounded-lg text-sm hover:bg-amber-600">แก้ไข</button>`:''}
+    `${(isManager()||canAccess('pm-repair'))?`<button onclick="closeModal();openEditRepairModal('${id}')" class="px-4 py-2 bg-amber-500 text-white rounded-lg text-sm hover:bg-amber-600">แก้ไข</button>`:''}
      <button onclick="closeModal()" class="px-4 py-2 border rounded-lg text-sm hover:bg-gray-50">ปิด</button>`,
     '560px');
 }
