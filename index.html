@@ -6053,7 +6053,10 @@ function openProductionForm(plantKey, editingRow) {
                 <label class="block text-secondary-600 mb-1">ชม.เครื่อง (หยุด)</label>
                 <input id="pf-stop-hour" type="number" inputmode="decimal" min="0" step="0.1" value="${defaultStopHour}" class="w-full border border-secondary-200 rounded-xl px-3 py-2">
               </div>
-              <p class="text-xs text-secondary-400">ชั่วโมงทำงาน = ชม.หยุด − ชม.เริ่ม</p>
+              <div class="flex items-center justify-between gap-2">
+                <p class="text-xs text-secondary-400">ชั่วโมงทำงาน = ชม.หยุด − ชม.เริ่ม</p>
+                <p id="pf-runtime-hours-display" class="text-xs font-semibold text-primary-600"></p>
+              </div>
               <input type="hidden" id="pf-start-minute" value="">
               <input type="hidden" id="pf-stop-minute" value="">
             </div>
@@ -6077,13 +6080,20 @@ function openProductionForm(plantKey, editingRow) {
               ${cfg.productColumns.map(c => c.key === 'silk_sediment_ton' && cfg.hasFlowmeter ? `
               <div>
                 <label class="block text-secondary-600 mb-1">${escapeHtml(c.label)} (ตัน) <span class="text-secondary-400 text-xs">อัตโนมัติ</span></label>
-                <input id="pf-prod-${c.key}" type="number" step="any" readonly value="${initSilk}" class="w-full border border-secondary-200 rounded-xl px-3 py-2 bg-secondary-50">
+                <div class="flex gap-2">
+                  <input id="pf-prod-${c.key}" type="number" step="any" readonly value="${initSilk}" class="flex-1 min-w-0 border border-secondary-200 rounded-xl px-3 py-2 bg-secondary-50">
+                  ${plantKey === 'cde' ? `<input id="pf-prod-pct-${c.key}" type="text" readonly value="" placeholder="%" class="flex-1 min-w-0 border border-secondary-100 rounded-xl px-3 py-2 bg-secondary-50 text-sm text-secondary-400 text-right">` : ''}
+                </div>
               </div>` : `
               <div>
                 <label class="block text-secondary-600 mb-1">${escapeHtml(c.label)} (ตัน)</label>
-                <input id="pf-prod-${c.key}" type="number" inputmode="decimal" step="any" value="${editingRow ? (editingRow[c.key] ?? '') : ''}" class="w-full border border-secondary-200 rounded-xl px-3 py-2">
+                <div class="flex gap-2">
+                  <input id="pf-prod-${c.key}" type="number" inputmode="decimal" step="any" value="${editingRow ? (editingRow[c.key] ?? '') : ''}" class="flex-1 min-w-0 border border-secondary-200 rounded-xl px-3 py-2">
+                  ${plantKey === 'cde' ? `<input id="pf-prod-pct-${c.key}" type="number" inputmode="decimal" step="any" min="0" max="100" value="" placeholder="กรอก %" class="flex-1 min-w-0 border border-primary-200 rounded-xl px-3 py-2 text-sm text-right">` : ''}
+                </div>
               </div>`).join('')}
             </div>
+            ${plantKey === 'cde' ? `<div id="pf-pct-summary" class="rounded-xl p-3 text-xs font-medium bg-secondary-50 text-secondary-500 border border-secondary-200">กรอกหินป้อนและยอดผลิตเพื่อดูสัดส่วน %</div>` : ''}
             <div>
               <label class="block text-secondary-600 mb-1">Breakdown</label>
               <textarea id="pf-breakdown" rows="2" class="w-full border border-secondary-200 rounded-xl px-3 py-2">${editingRow ? escapeHtml(editingRow.breakdown_detail || '') : ''}</textarea>
@@ -6126,15 +6136,264 @@ function openProductionForm(plantKey, editingRow) {
   document.getElementById('pf-modal-close').addEventListener('click', closePfModal);
   document.getElementById('pf-modal-backdrop').addEventListener('click', (e) => { if (e.target.id === 'pf-modal-backdrop') closePfModal(); });
 
+  let pctAutoBalance = null; // ตั้งค่าด้านล่างถ้าเป็น CDE — ใช้ให้ recomputeSilk เรียก rebalance % ต่อเมื่อมิเตอร์เปลี่ยน
+  let onCdeSaved = null; // ตั้งค่าด้านล่างถ้าเป็น CDE — เรียกตอนบันทึกสำเร็จ เพื่อจำ % ล่าสุดไว้ใช้เติมให้อัตโนมัติครั้งถัดไป
+
+  // SECTION: แสดงจำนวน "ชั่วโมงทำงาน" (ชม.เครื่อง หยุด − เริ่ม) แบบ live ทันทีที่กรอกครบทั้งสองช่อง
+  // ใช้กับทุกโรงงานที่เป็น hourMeterMode (ไม่ใช่แค่ CDE) เพื่อให้ผู้ใช้เห็นชั่วโมงทำงานจริงโดยไม่ต้องรอบันทึก
+  {
+    const startHourEl = document.getElementById('pf-start-hour');
+    const stopHourEl  = document.getElementById('pf-stop-hour');
+    const runtimeDisplayEl = document.getElementById('pf-runtime-hours-display');
+    const updateRuntimeHoursDisplay = () => {
+      if (!runtimeDisplayEl || !startHourEl || !stopHourEl) return;
+      if (startHourEl.value === '' || stopHourEl.value === '') { runtimeDisplayEl.textContent = ''; return; }
+      const start = Number(startHourEl.value);
+      const stop  = Number(stopHourEl.value);
+      if (isNaN(start) || isNaN(stop)) { runtimeDisplayEl.textContent = ''; return; }
+      const diffHour = Math.round((stop - start) * 100) / 100;
+      if (diffHour < 0) {
+        runtimeDisplayEl.textContent = 'ชม.หยุด ต้องมากกว่า ชม.เริ่ม';
+        runtimeDisplayEl.className = 'text-xs font-semibold text-red-500';
+      } else {
+        runtimeDisplayEl.textContent = `ทำงาน ${diffHour} ชม.`;
+        runtimeDisplayEl.className = 'text-xs font-semibold text-primary-600';
+      }
+    };
+    if (startHourEl) startHourEl.addEventListener('input', updateRuntimeHoursDisplay);
+    if (stopHourEl)  stopHourEl.addEventListener('input', updateRuntimeHoursDisplay);
+    updateRuntimeHoursDisplay(); // แสดงทันทีถ้ามีค่าอยู่แล้ว (เช่น เปิดฟอร์มแก้ไขแถวเดิม หรือค่า default ที่ดึงมาจากแถวก่อนหน้า)
+  }
+
   if (cfg.hasFlowmeter) {
     const recomputeSilk = () => {
       const ms = Number(document.getElementById('pf-meter-start').value) || 0;
       const me = Number(document.getElementById('pf-meter-stop').value)  || 0;
       const silkInput = document.getElementById('pf-prod-silk_sediment_ton');
       if (silkInput) silkInput.value = (ms || me) ? ((me - ms) * 0.35 * 1.8) : '';
+      if (pctAutoBalance) pctAutoBalance();
     };
     document.getElementById('pf-meter-start').addEventListener('input', recomputeSilk);
     document.getElementById('pf-meter-stop').addEventListener('input', recomputeSilk);
+  }
+
+  // SECTION: กรอกยอดผลิตเป็น % แทนตัน (เฉพาะ CDE ตอนนี้ — ดู PRODUCTION.md Changelog)
+  // แต่ละช่อง (ยกเว้นตะกอน Silk ที่คำนวณจากมิเตอร์เสมอ) กรอกได้ทั้งตันหรือ % — กรอกอย่างใดอย่างหนึ่งแล้วอีกช่องคำนวณให้อัตโนมัติ
+  // ถ้าเหลือว่างพอดี 1 ช่องจาก 4 ช่อง ระบบจะคำนวณตัน/ % ของช่องนั้นให้อัตโนมัติ เพื่อให้ผลรวมทั้ง 5 ช่องเท่ากับหินป้อนพอดี (100%)
+  if (plantKey === 'cde') {
+    const PCT_KEYS = cfg.productColumns.filter(c => c.key !== 'silk_sediment_ton').map(c => c.key);
+    const feedInput    = document.getElementById('pf-feed-ton');
+    const silkInput    = document.getElementById('pf-prod-silk_sediment_ton');
+    const silkPctInput = document.getElementById('pf-prod-pct-silk_sediment_ton');
+    const summaryEl    = document.getElementById('pf-pct-summary');
+    const tonEl = k => document.getElementById(`pf-prod-${k}`);
+    const pctEl = k => document.getElementById(`pf-prod-pct-${k}`);
+    const getFeed = () => Number(feedInput.value) || 0;
+    const getSilk = () => Number(silkInput.value) || 0;
+    const round2 = n => Math.round(n * 100) / 100;
+
+    // ตั้งเป็น true ถ้ามีการเติม % จากความจำครั้งก่อนให้อัตโนมัติตอนเปิดฟอร์ม — ใช้ปรับข้อความแจ้งเตือนใน updateSummary()
+    // ตอนที่ยังไม่ได้กรอกหินป้อน (ไม่งั้น updateSummary() จะเขียนทับข้อความแจ้งเตือนทันทีที่เรียกครั้งแรก)
+    let pctMemoryPrefilled = false;
+
+    const updateSummary = () => {
+      const feed = getFeed();
+      const silk = getSilk();
+      if (silkPctInput) silkPctInput.value = feed > 0 ? round2(silk / feed * 100) + '%' : '';
+      if (!summaryEl) return;
+      if (feed <= 0) {
+        if (pctMemoryPrefilled) {
+          summaryEl.className = 'rounded-xl p-3 text-xs font-medium bg-sky-50 text-sky-700 border border-sky-200';
+          summaryEl.textContent = 'เติม % จากข้อมูลครั้งก่อนให้อัตโนมัติ — กรอกหินป้อนเพื่อคำนวณตัน หรือแก้ไข %/ตันช่องใดก็ได้ตามจริง';
+        } else {
+          summaryEl.className = 'rounded-xl p-3 text-xs font-medium bg-secondary-50 text-secondary-500 border border-secondary-200';
+          summaryEl.textContent = 'กรอกหินป้อนก่อนเพื่อคำนวณ %';
+        }
+        return;
+      }
+      let sumTon = silk;
+      PCT_KEYS.forEach(k => { sumTon += Number(tonEl(k).value) || 0; });
+      const sumPct  = round2(sumTon / feed * 100);
+      const tonDiff = round2(feed - sumTon);
+      const isOk = Math.abs(tonDiff) < 0.05;
+      summaryEl.className = 'rounded-xl p-3 text-xs font-medium border ' + (isOk ? 'bg-emerald-50 text-emerald-700 border-emerald-200' : 'bg-amber-50 text-amber-700 border-amber-200');
+      summaryEl.textContent = isOk
+        ? `✓ รวม ${sumPct}% = ${round2(sumTon)} ตัน (ครบตามหินป้อน ${fmtNum(feed,1)} ตัน)`
+        : `รวม ${sumPct}% = ${round2(sumTon)} ตัน — ${tonDiff > 0 ? 'ขาดอีก ' + tonDiff : 'เกิน ' + Math.abs(tonDiff)} ตัน (หินป้อน ${fmtNum(feed,1)} ตัน)`;
+    };
+
+    // source[k] = 'ton' | 'pct' — ผู้ใช้พิมพ์ "ฝั่งไหน" ลงช่องนี้เองจริง ๆ ล่าสุด (ฝั่งนั้นคือค่าที่ถูกต้องเสมอ ห้ามคำนวณทับ)
+    // อีกฝั่ง (ที่ไม่ใช่ source) เป็นแค่ค่าที่ "คำนวณสะท้อนมา" จาก source + หินป้อนปัจจุบัน ต้องคำนวณใหม่ทุกครั้งที่หินป้อนเปลี่ยน
+    // ไม่ใช่แค่ดูว่า "ช่องว่างไหม" (เพราะช่องที่คำนวณสะท้อนมาจะไม่ว่างแล้ว แต่ก็ไม่ใช่ค่าที่ผู้ใช้ตั้งใจพิมพ์)
+    // ถ้าใช้ตัวเลขเก่าที่คำนวณสะท้อนมา (ไม่ใช่ source จริง) ไปคำนวณต่อตอนหินป้อนเปลี่ยนอีกที ค่าจะเพี้ยนสะสมไปเรื่อย ๆ
+    // (พบตอนทดสอบ: พิมพ์หินป้อนทีละหลัก "1","10","100","1000" ขณะที่กรอก % ของบางช่องไว้ก่อนแล้ว ตันออกมาผิดทุกครั้งที่หินป้อนเปลี่ยนหลัก)
+    const source = {};
+    // ช่องที่ผู้ใช้กำลังโฟกัส/พิมพ์อยู่ ณ ขณะนี้ ต้องไม่ถูกระบบแย่งเติมค่าทับขณะพิมพ์ — ไม่งั้นพอผู้ใช้ลบเลขเดิมออกเพื่อจะพิมพ์เลขใหม่
+    // (ช่องว่างชั่วคราวระหว่างลบ) ระบบจะเห็นว่าช่องนี้ "ว่างพอดี 1 ช่อง" แล้วรีบคำนวณเติมค่าเดิมกลับเข้าไปทันทีเหมือนช่องถูกล็อกแก้ไขไม่ได้
+    const isEditingField = k => {
+      const a = document.activeElement;
+      return a === tonEl(k) || a === pctEl(k);
+    };
+
+    const autoBalance = () => {
+      const feed = getFeed();
+      if (feed <= 0) { updateSummary(); return; }
+      const silk = getSilk();
+      const locked = PCT_KEYS.filter(k => isEditingField(k) || source[k]);
+      const candidates = PCT_KEYS.filter(k => !locked.includes(k));
+      if (candidates.length === 1) {
+        const target = candidates[0];
+        let sumOthers = silk;
+        PCT_KEYS.forEach(k => { if (k !== target) sumOthers += Number(tonEl(k).value) || 0; });
+        const finalTon = Math.max(0, round2(feed - sumOthers));
+        tonEl(target).value = finalTon;
+        pctEl(target).value = round2(finalTon / feed * 100);
+      }
+      updateSummary();
+    };
+    pctAutoBalance = autoBalance;
+
+    // เรียกซ้ำได้ทั้งตอนผู้ใช้พิมพ์หินป้อนเอง และตอนระบบคำนวณหินป้อนย้อนกลับให้ (back-calculate) — คำนวณฝั่งที่ "ไม่ใช่ source"
+    // ของทุกช่องใหม่จากฝั่ง source เสมอ (ไม่ใช่จากค่าที่คำนวณสะท้อนมาครั้งก่อน) เพื่อไม่ให้ค่าเพี้ยนสะสม
+    const recalcFromFeed = () => {
+      const feed = getFeed();
+      if (feed > 0) {
+        PCT_KEYS.forEach(k => {
+          if (source[k] === 'ton') { pctEl(k).value = round2((Number(tonEl(k).value)||0) / feed * 100); }
+          else if (source[k] === 'pct') { tonEl(k).value = round2(feed * (Number(pctEl(k).value)||0) / 100); }
+        });
+      }
+      autoBalance();
+    };
+
+    // กรณีกลับกัน: ยังไม่รู้หินป้อน (เช่น ไม่มีตัวเลขหินป้อนจริง มีแต่ยอดผลิตบางสายพาน) — ถ้าผู้ใช้กรอกทั้งตันและ %
+    // ของช่องเดียวกันเองครบ (ทั้งสองฝั่ง) ในขณะที่หินป้อนยังว่างอยู่ ระบบคำนวณย้อนกลับหาหินป้อนให้จากคู่ ตัน/% นั้น
+    // เงื่อนไขตามที่ผู้ใช้ระบุ: ถ้ากรอกหินป้อนเองก่อนแล้ว หินป้อนคือตัวตั้งเสมอ (ไม่ทับด้วยการคำนวณย้อนกลับนี้)
+    // feedSource: null (ยังไม่มีใครกำหนด) | 'manual' (ผู้ใช้พิมพ์หินป้อนเอง — ห้ามคำนวณย้อนกลับทับ)
+    //             | 'backcalc' (ระบบคำนวณย้อนกลับไว้ชั่วคราวจากช่อง backCalcKey — คำนวณซ้ำใหม่ได้เฉพาะช่องเดิมนั้น
+    //             จนกว่าจะมีคนพิมพ์หินป้อนเอง — ห้ามช่องอื่นมาแย่งคำนวณทับ เพราะฝั่งที่ไม่ใช่ source ของช่องอื่น ๆ
+    //             เป็นแค่ค่าที่ระบบ mirror มาจากหินป้อนที่เพิ่งคำนวณได้ ไม่ใช่ตัวเลขที่ผู้ใช้ตั้งใจกรอกเองคู่กันจริง ๆ)
+    let feedSource = null;
+    let backCalcKey = null;
+    const tryBackCalcFeed = k => {
+      if (feedSource === 'manual') return false;
+      if (feedSource === 'backcalc' && backCalcKey !== k) return false;
+      if (tonEl(k).value === '' || pctEl(k).value === '') return false;
+      const pctNum = Number(pctEl(k).value) || 0;
+      if (pctNum <= 0) return false;
+      // ใช้ค่าตัน/% ล่าสุด ณ ขณะนี้เสมอ (ไม่ใช่ค่าที่เคยคำนวณย้อนกลับไว้ก่อนหน้า) กันค่าเพี้ยนระหว่างพิมพ์ยังไม่ครบหลัก
+      const backFeed = round2(Number(tonEl(k).value) / (pctNum / 100));
+      if (!isFinite(backFeed) || backFeed <= 0) return false;
+      feedInput.value = backFeed;
+      feedSource = 'backcalc';
+      backCalcKey = k;
+      recalcFromFeed();
+      return true;
+    };
+
+    // กรณีทั่วไปที่สุด: แต่ละช่องจาก 4 ช่อง "รู้ฝั่งใดฝั่งหนึ่ง" ก็พอ (ไม่จำเป็นต้องรู้ทั้งตันและ% พร้อมกัน และไม่จำเป็นต้องรู้แบบเดียวกันทุกช่อง)
+    // เช่น บางช่องรู้แต่ตัน (ชั่งได้จริง) บางช่องรู้แต่ % (จำอัตราส่วนเดิมได้) ผสมกันก็ได้ — ตราบใดที่ทั้ง 4 ช่องมีข้อมูลอย่างน้อยฝั่งใดฝั่งหนึ่งครบ
+    // ตั้งสมการ: หินป้อน(F) = (ผลรวมตันที่รู้ตรง ๆ + ตะกอน Silk) + (ผลรวม % ที่รู้ เป็นสัดส่วนของ F)
+    // แก้สมการ: F = (ตันที่รู้ + Silk) ÷ (1 − %ที่รู้ทั้งหมด/100) — ถ้าช่องไหนไม่รู้ทั้งตันและ% แม้แต่ช่องเดียว แก้สมการนี้ไม่ได้ (underdetermined)
+    const tryGeneralBackCalcFeed = () => {
+      if (feedSource === 'manual') return false;
+      if (feedSource === 'backcalc' && backCalcKey !== null) return false; // หินป้อนผูกกับช่องใดช่องหนึ่งอยู่แล้ว (จากคู่ ตัน+% ของช่องเดียว) ห้ามมาแย่งทับ
+      if (PCT_KEYS.some(kk => !source[kk])) return false; // ต้องรู้อย่างน้อยฝั่งใดฝั่งหนึ่งของทุกช่อง ไม่งั้นแก้สมการไม่ได้
+      const silk = getSilk();
+      let knownTon = silk;
+      let knownPctFrac = 0;
+      PCT_KEYS.forEach(kk => {
+        if (source[kk] === 'ton') { knownTon += Number(tonEl(kk).value) || 0; }
+        else if (source[kk] === 'pct') { knownPctFrac += (Number(pctEl(kk).value) || 0) / 100; }
+      });
+      if (knownPctFrac >= 1) return false; // % รวมที่รู้ >= 100% แล้ว ไม่เหลือพื้นที่ให้หินป้อน แก้สมการไม่ได้
+      const backFeed = round2(knownTon / (1 - knownPctFrac));
+      if (!isFinite(backFeed) || backFeed <= 0) return false;
+      feedInput.value = backFeed;
+      feedSource = 'backcalc';
+      backCalcKey = null;
+      recalcFromFeed();
+      return true;
+    };
+
+    PCT_KEYS.forEach(k => {
+      tonEl(k).addEventListener('input', () => {
+        if (tonEl(k).value === '') {
+          pctEl(k).value = ''; delete source[k];
+          if (feedSource === 'backcalc' && (backCalcKey === k || backCalcKey === null)) { feedSource = null; backCalcKey = null; feedInput.value = ''; }
+          autoBalance(); return;
+        }
+        source[k] = 'ton';
+        if (tryBackCalcFeed(k)) return; // recalcFromFeed() ข้างในจัดการ mirror + autoBalance ให้ครบแล้ว
+        if (tryGeneralBackCalcFeed()) return;
+        const feed = getFeed();
+        if (feed > 0) { pctEl(k).value = round2((Number(tonEl(k).value)||0) / feed * 100); }
+        autoBalance();
+      });
+      pctEl(k).addEventListener('input', () => {
+        if (pctEl(k).value === '') {
+          tonEl(k).value = ''; delete source[k];
+          if (feedSource === 'backcalc' && (backCalcKey === k || backCalcKey === null)) { feedSource = null; backCalcKey = null; feedInput.value = ''; }
+          autoBalance(); return;
+        }
+        source[k] = 'pct';
+        if (tryBackCalcFeed(k)) return;
+        if (tryGeneralBackCalcFeed()) return;
+        const feed = getFeed();
+        if (feed > 0) { tonEl(k).value = round2(feed * (Number(pctEl(k).value)||0) / 100); }
+        autoBalance();
+      });
+      // เมื่อผู้ใช้ออกจากช่องนี้ (blur) แล้วเหลือว่างจริง ๆ (ตั้งใจเว้นไว้ ไม่ได้กำลังพิมพ์ต่อ) ค่อยให้ระบบลองคำนวณเติมให้อัตโนมัติ
+      tonEl(k).addEventListener('blur', () => { if (tonEl(k).value === '') autoBalance(); });
+      pctEl(k).addEventListener('blur', () => { if (pctEl(k).value === '') autoBalance(); });
+      // initial sync (กรณีแก้ไขแถวเดิมที่มีค่าอยู่แล้ว — ไม่ auto-balance ทับของเดิม)
+      const feed0 = getFeed();
+      if (feed0 > 0 && tonEl(k).value !== '') { pctEl(k).value = round2((Number(tonEl(k).value)||0) / feed0 * 100); source[k] = 'ton'; }
+    });
+    if (getFeed() > 0) feedSource = 'manual'; // กรณีแก้ไขแถวเดิม/มีค่าหินป้อนอยู่แล้วตั้งแต่เปิดฟอร์ม ถือเป็นค่าที่ fix แล้ว
+
+    feedInput.addEventListener('input', () => {
+      feedSource = feedInput.value === '' ? null : 'manual';
+      backCalcKey = null;
+      recalcFromFeed();
+    });
+
+    // จำ % ของแต่ละช่องจากครั้งล่าสุดที่บันทึกสำเร็จไว้ใน localStorage (เฉพาะเครื่อง/เบราว์เซอร์นี้) — ตามคำขอผู้ใช้:
+    // "จำค่า % ที่เคยกรอกไว้ เพื่อให้กรอกแค่ยอดตันครั้งถัดไป แล้วระบบกรอกช่องที่เหลือให้ ถ้าไม่ถูกต้องผู้ใช้แก้ไขเองได้"
+    const PCT_MEMORY_KEY = 'sanon_cde_pct_memory_v1';
+    const loadPctMemory = () => { try { return JSON.parse(localStorage.getItem(PCT_MEMORY_KEY) || 'null') || {}; } catch(e) { return {}; } };
+    const savePctMemory = mem => { try { localStorage.setItem(PCT_MEMORY_KEY, JSON.stringify(mem)); } catch(e) {} };
+
+    // เติม % จากความจำให้อัตโนมัติเฉพาะตอนเปิดฟอร์มเพิ่มใหม่ (ไม่ใช่แก้ไขแถวเดิม) และเฉพาะช่องที่ยังว่างสนิททั้งตันและ %
+    // เป็นแค่ "ค่าเริ่มต้นที่แนะนำ" (ยังถือว่า source[k]='pct' เพื่อให้พิมพ์หินป้อนแล้วคำนวณตันทุกช่องให้อัตโนมัติ)
+    // — ผู้ใช้แก้ไขช่องไหนก็ได้ตามจริงเสมอ เพราะกลไก source-tracking เดิมจะสลับไปใช้ค่าที่ผู้ใช้พิมพ์เองทันทีที่แก้
+    if (!editingRow) {
+      const mem = loadPctMemory();
+      PCT_KEYS.forEach(k => {
+        if (tonEl(k).value === '' && pctEl(k).value === '' && mem[k] != null && mem[k] !== '') {
+          pctEl(k).value = mem[k];
+          source[k] = 'pct';
+          pctMemoryPrefilled = true;
+        }
+      });
+      // หมายเหตุ: ข้อความแจ้งเตือนตอนเติม % จากความจำ แสดงผ่าน updateSummary() (ดูด้านบน) โดยอ่านจาก
+      // flag pctMemoryPrefilled นี้ — ไม่เขียน summaryEl ตรงนี้ตรง ๆ เพราะ updateSummary() ที่เรียกท้ายฟังก์ชัน
+      // จะเขียนทับข้อความนี้ทันที (เนื่องจากตอนเปิดฟอร์มใหม่ยังไม่มีค่าหินป้อน feed <= 0)
+    }
+
+    // เรียกตอนบันทึกสำเร็จ (ดูใน submit handler ด้านล่าง) — จำ % ล่าสุดของแต่ละช่องไว้ใช้เติมให้อัตโนมัติครั้งถัดไป
+    onCdeSaved = payload => {
+      const feed = Number(payload.feed_ton) || 0;
+      if (feed <= 0) return;
+      const mem = {};
+      PCT_KEYS.forEach(kk => {
+        const t = Number(payload[kk]);
+        if (!isNaN(t)) mem[kk] = round2(t / feed * 100);
+      });
+      savePctMemory(mem);
+    };
+
+    updateSummary();
   }
 
   document.getElementById('pf-modal-form').addEventListener('submit', async (e) => {
@@ -6165,11 +6424,13 @@ function openProductionForm(plantKey, editingRow) {
         const { error } = await db.from(cfg2.table).update(payload).eq('id', editingRow.id);
         if (error) throw error;
         showToast('แก้ไขข้อมูลสำเร็จ', 'success');
+        if (onCdeSaved) onCdeSaved(payload);
       } else {
         payload.status = productionRowStatusForRole();
         payload.created_by = currentUser ? currentUser.id : null;
         const { error } = await db.from(cfg2.table).insert([payload]);
         if (error) throw error;
+        if (onCdeSaved) onCdeSaved(payload);
         // LINE แจ้งเตือน — fire-and-forget เฉพาะ pending
         if (payload.status === 'pending') {
           // คำนวณ runtime เอง (generated column ไม่อยู่ใน payload)
