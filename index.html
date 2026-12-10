@@ -6689,6 +6689,59 @@ async function importMaterialTypesExcel(e) {
   }
 }
 
+// รวมแถวที่มี production_date ซ้ำกันในไฟล์ที่นำเข้า (เช่น ไฟล์มี 2 แถวของวันเดียวกันเพราะวันนั้นมี 2-3 กะ)
+// ให้เหลือ "1 แถวสรุปต่อวัน" ก่อนเสมอ — ใช้เฉพาะโหมด "ยอดจริงสิ้นเดือน" (finalMode) เพราะโหมดนี้ออกแบบไว้ให้มี
+// หลักการ "1 แถว = 1 วัน" เสมอ (โค้ดด้านล่างลบแถวซ้ำในฐานข้อมูลทิ้งเหลือ id เดียวต่อวันอยู่แล้ว)
+//
+// บั๊กที่พบจากผู้ใช้จริง (2026-12-10): ถ้าไม่รวมก่อน แล้วไฟล์มีหลายแถวของวันเดียวกัน โค้ดเดิมจะสั่ง update
+// ด้วย id เดียวกัน (ของวันนั้น) ซ้ำหลายครั้งตามจำนวนแถวในไฟล์ — ผลคือค่าจาก "แถวหลังสุดในไฟล์" จะไปทับ
+// ค่าของแถวก่อนหน้าจนหมด (เหมือนกะอื่นหายไปทั้งที่ยังมีอยู่ในไฟล์) ไม่ใช่ผลรวมของทุกกะตามที่ควรจะเป็น
+// ฟังก์ชันนี้แก้ปัญหานั้นโดยรวมยอดผลิต/หินป้อนของทุกกะในวันเดียวกันเข้าด้วยกันก่อน (ตันรวมทุกกะ), รวมช่วงเวลา
+// ทำงานเป็น "เริ่มเร็วสุด" ถึง "หยุดช้าสุด" ของวันนั้น, และต่อข้อความ breakdown/note ของทุกกะเข้าด้วยกัน
+function mergeFinalImportRowsByDate(rows, cfg) {
+  const productKeys = cfg.productColumns.map(c => c.key);
+  const map = new Map();
+  rows.forEach(r => {
+    const d = r.production_date;
+    if (!map.has(d)) {
+      map.set(d, {
+        production_date: d, status: r.status, created_by: r.created_by, is_final: r.is_final,
+        feed_ton: 0, productSums: {}, breakdownParts: [], noteParts: [],
+        startTotalMin: null, stopTotalMin: null, meterMin: null, meterMax: null, raw_material: '',
+      });
+    }
+    const g = map.get(d);
+    g.feed_ton += Number(r.feed_ton) || 0;
+    productKeys.forEach(k => { g.productSums[k] = (g.productSums[k] || 0) + (Number(r[k]) || 0); });
+    if (r.breakdown_detail && String(r.breakdown_detail).trim()) g.breakdownParts.push(String(r.breakdown_detail).trim());
+    if (r.note && String(r.note).trim()) g.noteParts.push(String(r.note).trim());
+    const startMin = (Number(r.start_hour)||0) * 60 + (Number(r.start_minute)||0);
+    const stopMin  = (Number(r.stop_hour)||0)  * 60 + (Number(r.stop_minute)||0);
+    if (g.startTotalMin === null || startMin < g.startTotalMin) g.startTotalMin = startMin;
+    if (g.stopTotalMin === null || stopMin > g.stopTotalMin) g.stopTotalMin = stopMin;
+    if (cfg.hasFlowmeter) {
+      const ms = Number(r.meter_start), me = Number(r.meter_stop);
+      if (!isNaN(ms)) g.meterMin = (g.meterMin === null) ? ms : Math.min(g.meterMin, ms);
+      if (!isNaN(me)) g.meterMax = (g.meterMax === null) ? me : Math.max(g.meterMax, me);
+    }
+    if (!g.raw_material && r.raw_material) g.raw_material = r.raw_material;
+  });
+  return Array.from(map.values()).map(g => {
+    const out = {
+      production_date: g.production_date, status: g.status, created_by: g.created_by, is_final: g.is_final,
+      feed_ton: g.feed_ton,
+      start_hour: Math.floor(g.startTotalMin / 60), start_minute: g.startTotalMin % 60,
+      stop_hour: Math.floor(g.stopTotalMin / 60), stop_minute: g.stopTotalMin % 60,
+      breakdown_detail: g.breakdownParts.join(' / ') || null,
+      raw_material: g.raw_material || null,
+      note: g.noteParts.join(' / ') || null,
+    };
+    productKeys.forEach(k => { out[k] = g.productSums[k] || 0; });
+    if (cfg.hasFlowmeter) { out.meter_start = g.meterMin; out.meter_stop = g.meterMax; }
+    return out;
+  });
+}
+
 // คาดหวังหัวคอลัมน์ในไฟล์ Excel ตรงกับชื่อ column จริงในตาราง production_* เช่น
 // production_date, start_hour, start_minute, stop_hour, stop_minute, breakdown_detail, raw_material,
 // feed_ton, note, และคอลัมน์ product เฉพาะของ plant นั้น (เช่น os_ton, stone_3_4_ton, ...)
@@ -6726,8 +6779,11 @@ async function importProductionExcel(e, plantKey, finalMode = false) {
     }).filter(r => r.production_date); // กรองแถวที่ไม่มีวันที่ออก
 
     if (finalMode) {
-      // Final import: ลบ row ซ้ำต่อวัน เก็บไว้แค่ 1 row แล้ว update ด้วยข้อมูลจาก CSV
-      const dates = [...new Set(rows.map(r => r.production_date))];
+      // รวมแถวที่มีวันที่ซ้ำกันในไฟล์ที่นำเข้าก่อนเสมอ (เช่น ไฟล์มีข้อมูล 2-3 กะของวันเดียวกัน) —
+      // ดูคำอธิบายบั๊กและเหตุผลที่ mergeFinalImportRowsByDate ด้านบนฟังก์ชันนี้
+      const mergedRows = mergeFinalImportRowsByDate(rows, cfg);
+      // Final import: ลบ row ซ้ำต่อวัน เก็บไว้แค่ 1 row แล้ว update ด้วยข้อมูลที่รวมแล้ว (รวมทุกกะของวันนั้น)
+      const dates = [...new Set(mergedRows.map(r => r.production_date))];
       const { data: existing, error: fetchErr } = await db.from(cfg.table)
         .select('id, production_date, created_at')
         .in('production_date', dates)
@@ -6752,7 +6808,7 @@ async function importProductionExcel(e, plantKey, finalMode = false) {
       }
 
       const toUpdate = [], toInsert = [];
-      rows.forEach(row => {
+      mergedRows.forEach(row => {
         if (keepMap[row.production_date]) {
           toUpdate.push({ id: keepMap[row.production_date], payload: row });
         } else {
@@ -6771,7 +6827,7 @@ async function importProductionExcel(e, plantKey, finalMode = false) {
       showToast(`ยอดจริงสิ้นเดือน: อัปเดต ${toUpdate.length} วัน, เพิ่มใหม่ ${toInsert.length} วัน`, 'success');
       // Auto-confirm daily status สำหรับทุกวันที่นำเข้า
       if (currentUser) {
-        const uniqueDates = [...new Set(rows.map(r => r.production_date))];
+        const uniqueDates = [...new Set(mergedRows.map(r => r.production_date))];
         const fc = PLANT_FACTORY_CODE[plantKey];
         const sp = uniqueDates.map(d => ({ factory_code:fc, production_date:d, status:'confirmed', confirmed_by:currentUser.id, confirmed_at:new Date().toISOString(), note:'อัตโนมัติ - นำเข้ายอดจริงสิ้นเดือน' }));
         try {
