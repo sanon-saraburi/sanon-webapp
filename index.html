@@ -2308,16 +2308,67 @@ function countWorkingDays(rows) {
   return workingDates.size;
 }
 
+// คำนวณ "ตัน/ชม. เฉลี่ย" แบบถ่วงน้ำหนักจริง = ผลรวมหินป้อนทั้งหมด ÷ ผลรวมชั่วโมงทำงานจริงทั้งหมด
+// (ไม่ใช่ค่าเฉลี่ยของ avg_ton_per_hour รายแถว/รายกะตรงๆ) — ตามที่ผู้ใช้ยืนยัน (2026-12-10):
+// "ตัน/ชม. คิดจาก ตันรวม(ทุกกะ) ÷ ชั่วโมงทำงานรวม(ทุกกะ) จากเลขชั่วโมงทำงานจริง" เพราะถ้าเฉลี่ยรายแถวตรงๆ
+// แต่ละกะจะถูกถ่วงน้ำหนักเท่ากันเสมอ ทั้งที่แต่ละกะมีชั่วโมงทำงานจริงไม่เท่ากัน ทำให้ค่าเฉลี่ยเพี้ยนได้
+function weightedThroughput(rows) {
+  const totalFeed  = rows.reduce((s,r) => s + (Number(r.feed_ton)||0), 0);
+  const totalHours = rows.reduce((s,r) => s + (Number(r.runtime_hour)||0) + (Number(r.runtime_minute)||0)/60, 0);
+  return totalHours > 0 ? totalFeed / totalHours : 0;
+}
+
+// รวมแถวที่มี production_date ซ้ำกัน (เช่น บันทึกหลายกะในวันเดียวกัน) ให้เหลือ 1 แถวสรุปต่อวัน สำหรับมุมมอง
+// "รายวัน" (ตารางรายวัน/กราฟรายวัน) — ตามที่ผู้ใช้ยืนยัน (2026-12-10): ตัวเลขการผลิตของแต่ละกะในวันเดียวกัน
+// ให้เอามารวมกันเป็นของวันนั้น ส่วนชั่วโมงทำงานก็รวมชั่วโมงทำงานจริง (stop-start) ของทุกกะในวันนั้น แล้วค่อยคำนวณ
+// ตัน/ชม. จากผลรวมทั้งสองอย่าง (ไม่ใช่เฉลี่ย ตัน/ชม. ของแต่ละกะ) — productCols (ถ้ามี) คือ cfg.productColumns ของ
+// โรงงานนั้น ใช้บอกว่าคอลัมน์ไหนเป็นยอดผลิตที่ต้องรวมด้วยนอกเหนือจาก feed_ton
+function groupRowsByDate(rows, productCols) {
+  const cols = productCols || [];
+  const map = new Map();
+  rows.forEach(r => {
+    const d = r.production_date;
+    if (!map.has(d)) {
+      map.set(d, { production_date: d, feed_ton: 0, runtime_hours: 0, breakdown_detail: [], _productSums: {} });
+    }
+    const g = map.get(d);
+    g.feed_ton += Number(r.feed_ton) || 0;
+    g.runtime_hours += (Number(r.runtime_hour) || 0) + (Number(r.runtime_minute) || 0) / 60;
+    if (r.breakdown_detail && r.breakdown_detail.trim()) g.breakdown_detail.push(r.breakdown_detail.trim());
+    cols.forEach(p => { g._productSums[p.key] = (g._productSums[p.key] || 0) + (Number(r[p.key]) || 0); });
+  });
+  return Array.from(map.values()).map(g => {
+    const out = {
+      production_date: g.production_date,
+      feed_ton: g.feed_ton,
+      runtime_hour: Math.floor(g.runtime_hours),
+      runtime_minute: Math.round((g.runtime_hours - Math.floor(g.runtime_hours)) * 60),
+      avg_ton_per_hour: g.runtime_hours > 0 ? g.feed_ton / g.runtime_hours : 0,
+      breakdown_detail: g.breakdown_detail.join(' / '),
+    };
+    cols.forEach(p => { out[p.key] = g._productSums[p.key] || 0; });
+    return out;
+  }).sort((a,b) => (a.production_date > b.production_date ? 1 : -1));
+}
+
 // คำนวณ Availability% และ Performance% จากแถวข้อมูลจริงในช่วงที่เลือก
-// Availability = runtime จริงรวม / (จำนวนวันทำงาน x ชั่วโมงกะมาตรฐาน 9 ชม.) x 100
+// Availability = runtime จริงรวม / (จำนวนกะที่บันทึกจริง x ชั่วโมงกะมาตรฐาน 9 ชม.) x 100
 // Performance  = avg_ton_per_hour เฉลี่ยจริง / target_throughput x 100
+//
+// หมายเหตุ (แก้ไข 2026-12-10): เดิมใช้ "จำนวนวันทำงาน" (นับวันที่ไม่ซ้ำ) x 9 ชม. เป็นตัวหาร — ผิดสำหรับวันที่
+// มีการบันทึก 2 กะขึ้นไป (2 แถวข้อมูลในวันเดียวกัน) เพราะวันนั้นมีมาตรฐานจริง 18 ชม. (2 กะ x 9 ชม.) ไม่ใช่ 9 ชม.
+// ทำให้ runtime รวมของวันที่มี 2 กะ (เช่น ~18-20 ชม.) หารด้วย 9 ชม. (คิดเหมือนมีกะเดียว) ได้ Availability% พุ่งเกิน 100%
+// ไปเรื่อย ๆ แล้วถูก Math.min(100,...) ครอบไว้ที่ 100% เสมอ บังตัวเลขจริงไปหมด — ตอนนี้เปลี่ยนตัวหารเป็น
+// "จำนวนกะที่มี runtime จริง (นับทีละแถว ไม่ใช่ทีละวัน)" x 9 ชม. แทน เพื่อให้วันที่มีหลายกะนับมาตรฐานเพิ่มตามจริง
 function computeOee(rows, targetThroughput) {
-  const SHIFT_HOURS = 9; // ชั่วโมงกะมาตรฐานต่อวัน
+  const SHIFT_HOURS = 9; // ชั่วโมงกะมาตรฐานต่อกะ (ไม่ใช่ต่อวัน — วันเดียวมีได้หลายกะ)
   const days = countWorkingDays(rows);
+  const workingShiftRows = rows.filter(r => ((Number(r.runtime_hour)||0) * 60 + (Number(r.runtime_minute)||0)) > 0);
   const runtimeTotal = rows.reduce((s,r) => s + (Number(r.runtime_hour)||0) + (Number(r.runtime_minute)||0)/60, 0);
-  const standardHours = days * SHIFT_HOURS;
+  const standardHours = workingShiftRows.length * SHIFT_HOURS;
   const availabilityPct = standardHours > 0 ? Math.min(100, (runtimeTotal / standardHours) * 100) : 0;
-  const avgThroughput = rows.length ? rows.reduce((s,r) => s + (Number(r.avg_ton_per_hour)||0), 0) / rows.length : 0;
+  // ตัน/ชม. เฉลี่ย = หินป้อนรวมทั้งช่วง ÷ ชั่วโมงทำงานจริงรวมทั้งช่วง (ถ่วงน้ำหนักตามชั่วโมงจริงของแต่ละกะ — ดู weightedThroughput ด้านบน)
+  const avgThroughput = weightedThroughput(rows);
   const performancePct = (targetThroughput && targetThroughput > 0) ? Math.min(150, (avgThroughput / targetThroughput) * 100) : 0;
   return { availabilityPct, performancePct, runtimeTotal, standardHours, avgThroughput, days };
 }
@@ -2637,9 +2688,12 @@ function renderFeedThroughputComboBlock(type, rows, rangeState) {
     throughputData = keys.map(k => monthlyMap[k].runtimeSum > 0 ? monthlyMap[k].feedSum / monthlyMap[k].runtimeSum : 0);
   } else {
     chartTitle = 'Feed / Throughput รายวัน';
-    labels = rows.map(r => fmtDate(r.production_date));
-    feedData = rows.map(r => Number(r.feed_ton) || 0);
-    throughputData = rows.map(r => Number(r.avg_ton_per_hour) || 0);
+    // รวมหลายกะของวันเดียวกันให้เหลือ 1 จุด/วัน ก่อนวาดกราฟ (ดู groupRowsByDate) — ไม่งั้นวันที่มี 2 กะ
+    // จะโผล่เป็น 2 แท่ง/จุดซ้อนกันที่วันเดียวกัน ยอดป้อนถูกแยกครึ่ง และ throughput ไม่ได้ถ่วงน้ำหนักตามชั่วโมงจริง
+    const daily = groupRowsByDate(rows);
+    labels = daily.map(r => fmtDate(r.production_date));
+    feedData = daily.map(r => Number(r.feed_ton) || 0);
+    throughputData = daily.map(r => Number(r.avg_ton_per_hour) || 0);
   }
 
   el.innerHTML = `
@@ -2686,7 +2740,9 @@ function renderDailyDetailBlock(type, targetThroughput, rows) {
     el.innerHTML = `<div class="dash-dark-card rounded-2xl p-5"><p class="text-center dash-dark-text-muted text-sm py-8">ไม่มีข้อมูลในช่วงเวลานี้</p></div>`;
     return;
   }
-  const sorted = [...rows].sort((a,b) => (a.production_date > b.production_date ? 1 : -1));
+  // รวมหลายกะของวันเดียวกันให้เหลือ 1 แถวสรุปต่อวัน (ดู groupRowsByDate) — ตามที่ผู้ใช้ยืนยัน: ยอดผลิตของ
+  // แต่ละกะในวันเดียวกันให้รวมเป็นยอดของวันนั้น ส่วนตัน/ชม. คิดจากยอดรวม ÷ ชั่วโมงทำงานจริงรวมของวันนั้น
+  const sorted = groupRowsByDate(rows, productCols);
   const labels = sorted.map(r => fmtDate(r.production_date));
   const feedData = sorted.map(r => Number(r.feed_ton)||0);
   const tpData = sorted.map(r => Number(r.avg_ton_per_hour)||0);
@@ -2717,7 +2773,8 @@ function renderDailyDetailBlock(type, targetThroughput, rows) {
   }).join('');
   const totFeed = sorted.reduce((s,r)=>s+(Number(r.feed_ton)||0),0);
   const totRt   = sorted.reduce((s,r)=>s+(Number(r.runtime_hour)||0)+(Number(r.runtime_minute)||0)/60,0);
-  const avgTp   = sorted.length ? sorted.reduce((s,r)=>s+(Number(r.avg_ton_per_hour)||0),0)/sorted.length : 0;
+  // ตัน/ชม. เฉลี่ยรวมทั้งตาราง = ยอดป้อนรวม ÷ ชั่วโมงทำงานจริงรวม (ถ่วงน้ำหนักตามชั่วโมงจริงของแต่ละวัน ไม่ใช่เฉลี่ยรายวันตรงๆ)
+  const avgTp  = totRt > 0 ? totFeed / totRt : 0;
   const totProd = productCols.map(p => `<td class="py-2 px-2 text-right text-xs text-slate-200 font-medium">${fmtNum(sorted.reduce((s,r)=>s+(Number(r[p.key])||0),0),1)}</td>`).join('');
   const bdRows  = sorted.filter(r => r.breakdown_detail && r.breakdown_detail.trim());
   el.innerHTML = `
@@ -2938,7 +2995,8 @@ function renderCdePropelStats(type, cfg, rows) {
   const days = countWorkingDays(rows);
   const feedTotal = rows.reduce((s,r) => s + (Number(r.feed_ton)||0), 0);
   const runtimeTotal = rows.reduce((s,r) => s + (Number(r.runtime_hour)||0) + (Number(r.runtime_minute)||0)/60, 0);
-  const avgThroughput = rows.length ? rows.reduce((s,r) => s + (Number(r.avg_ton_per_hour)||0), 0) / rows.length : 0;
+  // ตัน/ชม. เฉลี่ย = หินป้อนรวม ÷ ชั่วโมงทำงานจริงรวม (ถ่วงน้ำหนักตามชั่วโมงจริงของแต่ละกะ ไม่ใช่เฉลี่ย avg_ton_per_hour รายแถว)
+  const avgThroughput = runtimeTotal > 0 ? feedTotal / runtimeTotal : 0;
   el.innerHTML = [
     statCard('calendar-days','วันทำงาน', fmtNum(days,0), 'วัน'),
     statCard('package','หินป้อนรวม', fmtNum(feedTotal,1), 'ตัน'),
@@ -3092,7 +3150,8 @@ function renderSanonStats(type, rows) {
   const days = countWorkingDays(rows);
   const feedTotal = rows.reduce((s,r) => s + (Number(r.feed_ton)||0), 0);
   const runtimeTotal = rows.reduce((s,r) => s + (Number(r.runtime_hour)||0) + (Number(r.runtime_minute)||0)/60, 0);
-  const avgThroughput = rows.length ? rows.reduce((s,r) => s + (Number(r.avg_ton_per_hour)||0), 0) / rows.length : 0;
+  // ตัน/ชม. เฉลี่ย = หินป้อนรวม ÷ ชั่วโมงทำงานจริงรวม (ถ่วงน้ำหนักตามชั่วโมงจริงของแต่ละกะ ไม่ใช่เฉลี่ย avg_ton_per_hour รายแถว)
+  const avgThroughput = runtimeTotal > 0 ? feedTotal / runtimeTotal : 0;
   el.innerHTML = [
     statCard('calendar-days','วันทำงาน', fmtNum(days,0), 'วัน'),
     statCard('package','หินป้อนรวม', fmtNum(feedTotal,1), 'ตัน'),
@@ -12219,8 +12278,9 @@ async function fetchExecReportData(fromDate, toDate) {
     cfg.productColumns.forEach(c => { productTotals[c.key] = rows.reduce((s,r) => s + (Number(r[c.key])||0), 0); });
     const totalProduct  = Object.values(productTotals).reduce((a,b) => a+b, 0);
     const targetRate    = EXEC_REPORT_TARGETS[pk] || 0;
-    // คำนวณแบบเดียวกับ Dashboard: avg ของ avg_ton_per_hour / rows.length
-    const actualRate    = rows.length > 0 ? rows.reduce((s,r) => s + (Number(r.avg_ton_per_hour)||0), 0) / rows.length : 0;
+    // คำนวณแบบเดียวกับ Dashboard (แก้ไข 2026-12-10): หินป้อนรวม ÷ ชั่วโมงทำงานจริงรวม (ถ่วงน้ำหนักตามชั่วโมงจริง
+    // ของแต่ละกะ) ไม่ใช่เฉลี่ย avg_ton_per_hour รายแถวตรงๆ — เดิมวันที่มีหลายกะจะถ่วงน้ำหนักผิด (ดู computeOee)
+    const actualRate    = totalRuntime > 0 ? totalFeed / totalRuntime : 0;
     const achievement   = targetRate > 0 ? (actualRate / targetRate) * 100 : 0;
     // วันทำงาน: นับเฉพาะวันที่ runtime > 0 (เหมือน countWorkingDays ใน dashboard)
     const operatingDays = new Set(rows.filter(r => (Number(r.runtime_hour)||0)*60 + (Number(r.runtime_minute)||0) > 0).map(r => r.production_date)).size;
