@@ -5519,6 +5519,18 @@ function exportDroneStockExcel() {
 
 // helper: อ่านไฟล์ Excel (.xlsx/.xls) หรือ CSV แล้วคืน array of objects (ใช้ SheetJS)
 // CSV: ลอง UTF-8 ก่อน ถ้ามี replacement char (ภาษาไทย Windows บันทึกเป็น TIS-620/windows-874) ให้ fallback อัตโนมัติ
+// ตัดช่องว่างหัว-ท้ายของ "ชื่อหัวคอลัมน์" ทุกคอลัมน์ออก (เช่น " quantity_ton " → "quantity_ton")
+// ป้องกันปัญหาไฟล์ที่พิมพ์/วางหัวตารางมาโดยมีช่องว่างเกินมาด้วย ซึ่งจะทำให้โค้ดที่ตรวจ row['quantity_ton']
+// (ไม่มีช่องว่าง) หาคอลัมน์นั้นไม่เจอ แล้วได้ค่าว่าง/0 ไปเงียบๆ โดยไม่มี error ใดๆ แสดงให้เห็น
+// (พบจากผู้ใช้จริง 2026-12-11: ไฟล์ยอดขายมีหัวคอลัมน์ " quantity_ton " มีช่องว่างแฝงอยู่)
+function trimRowKeys(rows) {
+  return rows.map(row => {
+    const out = {};
+    Object.keys(row).forEach(k => { out[String(k).trim()] = row[k]; });
+    return out;
+  });
+}
+
 async function readFileToJson(file) {
   const isCsv = file.name.toLowerCase().endsWith('.csv');
   if (isCsv) {
@@ -5530,13 +5542,13 @@ async function readFileToJson(file) {
     // raw:true ป้องกัน SheetJS แปลง "1/6/69" เป็น date object ก่อนส่งให้ normalizeDateStr
     const wb = XLSX.read(text, { type: 'string', raw: true });
     const ws = wb.Sheets[wb.SheetNames[0]];
-    return XLSX.utils.sheet_to_json(ws, { defval: '', raw: true });
+    return trimRowKeys(XLSX.utils.sheet_to_json(ws, { defval: '', raw: true }));
   } else {
     const data = await file.arrayBuffer();
     const wb = XLSX.read(data);
     const ws = wb.Sheets[wb.SheetNames[0]];
     // raw: false → ให้ SheetJS แปลง date serial เป็น string ตาม cell format เดิม (เช่น "1/5/69")
-    return XLSX.utils.sheet_to_json(ws, { defval: '', raw: false });
+    return trimRowKeys(XLSX.utils.sheet_to_json(ws, { defval: '', raw: false }));
   }
 }
 
@@ -6532,7 +6544,22 @@ function openProductionForm(plantKey, editingRow) {
   });
 }
 
-function numOrNull(v) { return v === '' || v === null || v === undefined ? null : Number(v); }
+// แปลงค่าตัวเลขจากไฟล์ที่นำเข้า (Excel/CSV) ให้ทนทานขึ้น: ตัด comma คั่นหลักพัน (เช่น "11,826.31") และช่องว่าง
+// หัว-ท้ายออกก่อนแปลงเป็นตัวเลข — ป้องกันปัญหาไฟล์ที่ format ตัวเลขแบบมี comma คั่นหลักพัน (พบจากผู้ใช้จริง
+// 2026-12-11: ไฟล์ยอดขายมีค่าเช่น " 11,826.31 " ซึ่ง Number() ธรรมดาจะได้ NaN แล้วถูกเข้าใจผิดว่าเป็น 0 เงียบๆ
+// โดยไม่มี error ใดๆ แสดงให้เห็น)
+function parseLooseNumber(v) {
+  if (v === '' || v === null || v === undefined) return NaN;
+  if (typeof v === 'number') return v;
+  const cleaned = String(v).replace(/,/g, '').trim();
+  return cleaned === '' ? NaN : Number(cleaned);
+}
+
+function numOrNull(v) {
+  if (v === '' || v === null || v === undefined) return null;
+  const n = parseLooseNumber(v);
+  return isNaN(n) ? null : n;
+}
 
 function startEditProductionRow(plantKey, id) {
   const st = getMProdState(plantKey);
@@ -6770,7 +6797,11 @@ async function importProductionExcel(e, plantKey, finalMode = false) {
       allowedKeys.forEach(k => {
         if (row[k] !== undefined) {
           if (k === 'production_date') obj[k] = normalizeDateStr(row[k]);
-          else if (integerImportKeys.has(k)) obj[k] = (row[k] === '' || row[k] === null || row[k] === undefined) ? null : Math.round(Number(row[k]));
+          else if (integerImportKeys.has(k)) {
+            // ใช้ parseLooseNumber แทน Number() ตรงๆ เพื่อรองรับไฟล์ที่ format ตัวเลขมี comma คั่นหลักพัน
+            const n = parseLooseNumber(row[k]);
+            obj[k] = isNaN(n) ? null : Math.round(n);
+          }
           else if (numericImportKeys.has(k)) obj[k] = numOrNull(row[k]);
           else obj[k] = row[k];
         }
@@ -7892,9 +7923,11 @@ async function importSalesExcel(e) {
       const saleDateVal = saleDateRaw ? normalizeDateStr(saleDateRaw) : null;
       if (!saleDateVal) missingDate.push(i + 2);
       const stoneTypeVal = String(row['stone_type'] || row['ชนิดหิน'] || '').trim() || null;
-      const qtyVal = Number(row['quantity_ton'] !== '' ? row['quantity_ton'] : null) || Number(row['ปริมาณ(ตัน)']) || 0;
+      // ใช้ parseLooseNumber แทน Number() ตรงๆ เพื่อรองรับไฟล์ที่ format ตัวเลขมี comma คั่นหลักพัน (เช่น "11,826.31")
+      const qtyVal = parseLooseNumber(row['quantity_ton']) || parseLooseNumber(row['ปริมาณ(ตัน)']) || 0;
       const priceRaw = row['price_per_ton'] !== undefined ? row['price_per_ton'] : (row['ราคา(บาท/ตัน)'] !== undefined ? row['ราคา(บาท/ตัน)'] : '');
-      const priceVal = priceRaw !== '' && priceRaw != null ? Number(priceRaw) || null : null;
+      const priceParsed = parseLooseNumber(priceRaw);
+      const priceVal = isNaN(priceParsed) ? null : priceParsed;
       const customerVal = String(row['customer_name'] !== undefined ? row['customer_name'] : (row['ลูกค้า'] || '')).trim() || null;
       const noteVal = String(row['note'] !== '' ? row['note'] : (row['หมายเหตุ'] || '')).trim() || null;
       return {
