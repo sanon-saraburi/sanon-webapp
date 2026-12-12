@@ -11813,7 +11813,7 @@ function renderManageCost(container) {
   const yearNow = new Date().getFullYear();
   const yearOpts = Array.from({length:5},(_,i)=>yearNow-i).map(y=>`<option value="${y}" ${y===_costManageState.year?'selected':''}>${y+543}</option>`).join('');
   const plantTabs = Object.entries(COST_MODULE_PLANTS).map(([key,c]) => `
-    <button onclick="_costManageState.plantKey='${key}';renderManageCost(document.getElementById('app-container'))"
+    <button onclick="_costManageState.plantKey='${key}';renderManageCost(document.getElementById('page-content'))"
       class="px-4 py-2 rounded-xl text-sm font-semibold transition ${_costManageState.plantKey===key ? 'text-white' : 'text-secondary-500 bg-secondary-50 hover:bg-secondary-100'}"
       style="${_costManageState.plantKey===key ? `background:${c.color}` : ''}">${c.label}</button>`).join('');
   container.innerHTML = `
@@ -11947,7 +11947,7 @@ async function fetchCostAutoQty(plantKey, year, month) {
 let _costEditorState = null; // { plantKey, year, month, monthId, status, groups:[{name,allocationMode,items:[{item_name,amount_baht}]}], products:[{label,price_per_ton,qty_sold_ton,qty_produced_ton,prodKey,saleStoneType}] }
 
 async function openCostMonthEditor(plantKey, year, month) {
-  const container = document.getElementById('app-container');
+  const container = document.getElementById('page-content');
   if (!container) return;
   const cfg = COST_MODULE_PLANTS[plantKey];
   container.innerHTML = `<div class="text-center py-10 text-secondary-400 text-sm">กำลังโหลด...</div>`;
@@ -12001,7 +12001,7 @@ async function openCostMonthEditor(plantKey, year, month) {
 }
 
 function renderCostEditorPage() {
-  const container = document.getElementById('app-container');
+  const container = document.getElementById('page-content');
   const st = _costEditorState;
   const cfg = COST_MODULE_PLANTS[st.plantKey];
   const groupsHtml = st.groups.map((g, gi) => `
@@ -12037,7 +12037,7 @@ function renderCostEditorPage() {
           <i data-lucide="calculator" class="w-5 h-5" style="color:${cfg.color}"></i>
           ต้นทุน-กำไร ${cfg.label} — ${monthNameTH(st.month)} ${st.year+543}
         </h2>
-        <button onclick="renderManageCost(document.getElementById('app-container'))" class="text-sm text-secondary-500 hover:text-secondary-800 flex items-center gap-1">
+        <button onclick="renderManageCost(document.getElementById('page-content'))" class="text-sm text-secondary-500 hover:text-secondary-800 flex items-center gap-1">
           <i data-lucide="arrow-left" class="w-4 h-4"></i>กลับ
         </button>
       </div>
@@ -12208,7 +12208,7 @@ async function saveCostMonth() {
     if (prodRows.length) { const { error } = await db.from('production_cost_products').insert(prodRows); if (error) throw error; }
 
     showToast('บันทึกข้อมูลต้นทุนเรียบร้อย', 'success');
-    renderManageCost(document.getElementById('app-container'));
+    renderManageCost(document.getElementById('page-content'));
   } catch(err) {
     showToast('บันทึกไม่สำเร็จ: ' + err.message, 'error');
   }
