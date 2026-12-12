@@ -259,6 +259,7 @@ const DASHBOARD_MENUS = [
   { key: 'dash-loader',      label: 'รถตักไฟฟ้า',        icon: 'truck',          group: 'extra' },
   { key: 'dash-water',       label: 'น้ำบาดาล',          icon: 'droplets',       group: 'extra' },
   { key: 'dash-electricity', label: 'ค่าไฟฟ้า',          icon: 'zap',            group: 'extra' },
+  { key: 'dash-cost',        label: 'ต้นทุน-กำไร',       icon: 'calculator',     group: 'extra' },
   { key: 'dash-executive',   label: 'Executive Summary',  icon: 'layout-dashboard', group: 'extra' },
   { key: 'dash-annual',      label: 'รายงานรายปี',        icon: 'calendar-range',   group: 'extra' },
 ];
@@ -282,6 +283,7 @@ const MANAGE_MENUS = [
   { key: 'manage-sales',          label: 'ยอดขาย',                  icon: 'banknote' },
   { key: 'manage-groundwater',    label: 'น้ำบาดาล',                 icon: 'droplets' },
   { key: 'manage-electricity',    label: 'ค่าไฟฟ้า',                 icon: 'zap' },
+  { key: 'manage-cost',           label: 'ต้นทุน-กำไร',              icon: 'calculator' },
   { key: 'manage-settings',       label: 'ตั้งค่าระบบ',              icon: 'settings' },
   // --- approval scope (approvalOnly: true → ไม่แสดงใน nav sidebar, ใช้เฉพาะ permission matrix) ---
   { key: 'approve-cde',    label: 'อนุมัติ CDE',       icon: 'check-circle', approvalOnly: true },
@@ -328,8 +330,8 @@ const PERM_TEMPLATES = [
   {
     id: 'manager-cde',
     label: 'Manager CDE/Propel',
-    dash: ['dash-cde','dash-propel','dash-drone','dash-sales','dash-loader','dash-water','dash-electricity'],
-    manage: ['manage-reports','manage-prod-cde','manage-prod-propel','manage-groundwater','manage-electricity','manage-machines','manage-water-sources','manage-approvals',
+    dash: ['dash-cde','dash-propel','dash-drone','dash-sales','dash-loader','dash-water','dash-electricity','dash-cost'],
+    manage: ['manage-reports','manage-prod-cde','manage-prod-propel','manage-groundwater','manage-electricity','manage-cost','manage-machines','manage-water-sources','manage-approvals',
              'approve-cde','approve-propel','approve-loader','approve-water'],
   },
   {
@@ -392,8 +394,8 @@ const PERM_TEMPLATES = [
   {
     id: 'manager-mobile',
     label: 'Manager Mobile Plant',
-    dash: ['dash-mobile','dash-drone','dash-sales','dash-loader','dash-water','dash-electricity'],
-    manage: ['manage-reports','manage-prod-mobile','manage-groundwater','manage-electricity','manage-machines','manage-water-sources','manage-approvals','approve-mobile','approve-loader','approve-water'],
+    dash: ['dash-mobile','dash-drone','dash-sales','dash-loader','dash-water','dash-electricity','dash-cost'],
+    manage: ['manage-reports','manage-prod-mobile','manage-groundwater','manage-electricity','manage-cost','manage-machines','manage-water-sources','manage-approvals','approve-mobile','approve-loader','approve-water'],
   },
   {
     id: 'supervisor-mobile',
@@ -1116,6 +1118,9 @@ function renderPageContent(pageKey) {
     case 'dash-electricity':
       renderDashboardElectricity(container);
       break;
+    case 'dash-cost':
+      renderDashboardCost(container);
+      break;
     case 'dash-executive':
       renderDashboardExecutive(container);
       break;
@@ -1172,6 +1177,9 @@ function renderPageContent(pageKey) {
       break;
     case 'manage-electricity':
       renderManageElectricity(container);
+      break;
+    case 'manage-cost':
+      renderManageCost(container);
       break;
     case 'manage-approvals':
       renderManageApprovals(container);
@@ -5715,6 +5723,126 @@ const PRODUCTION_PLANT_CONFIG = {
     ],
   },
 };
+
+// =====================================================================
+// SECTION 24B: ต้นทุน-กำไร (Cost/Profit Module)
+// =====================================================================
+// โครงสร้างต้นทุนเริ่มต้นต่อโรงงาน (ตั้งต้นจากไฟล์ Excel ที่ผู้ใช้ส่งมา 2026-12-12) — ผู้ใช้เพิ่ม/ลบ
+// รายการต้นทุนและสินค้าได้เองรายเดือนในหน้าจัดการข้อมูล (ค่าเหล่านี้เป็นแค่ค่าเริ่มต้นตอนสร้างเดือนใหม่)
+//
+// allocationMode ของแต่ละกลุ่มต้นทุน (คำนวณแบบเดียวกับไฟล์ Excel ต้นฉบับ — ตรวจสอบแล้วด้วย Node.js
+// เทียบตัวเลขจริงทั้ง 5 ไฟล์ ตรงกันทุกจุด):
+//   'flat_per_ton'   → หารเฉลี่ยเท่ากันทุกตัน (รวมกลุ่ม ÷ ปริมาณผลิตรวมทั้งหมด) ใช้กับต้นทุนวัตถุดิบ/ตักขน
+//                       ซึ่งเป็นต้นทุนร่วมที่ไม่ขึ้นกับว่าหินจะถูกแปรรูปเป็นผลิตภัณฑ์ชนิดใด
+//   'revenue_share'  → จัดสรรตามสัดส่วนรายได้ของแต่ละผลิตภัณฑ์ (ราคา×ปริมาณ ÷ รายได้รวม) ใช้กับต้นทุน
+//                       เครื่องจักร/แปรรูป ซึ่งผลิตภัณฑ์มูลค่าสูงควรรับภาระต้นทุนมากกว่าตามสัดส่วน
+//
+// prodKey = คีย์ในคอลัมน์ของตาราง production_* (ดู PRODUCTION_PLANT_CONFIG) ใช้ดึง "ปริมาณผลิต" อัตโนมัติ
+// saleStoneType = ค่า stone_type ในตาราง sales ใช้ดึง "ยอดขายจริง" อัตโนมัติ — ไม่ใส่ทั้งสองค่า = กรอกเองล้วนๆ
+// (หมายเหตุ: Mobile Plant ยังไม่ผูก auto-pull เพราะชื่อผลิตภัณฑ์ในไฟล์ต้นทุน "QA/QH/QC" ยังไม่ยืนยันว่าตรงกับ
+// คอลัมน์ uh312_*/qa451_* ในตาราง production_mobile จุดไหนแน่ชัด — ผู้ใช้ยืนยัน mapping ได้ภายหลัง)
+const COST_MODULE_PLANTS = {
+  cde: {
+    label: 'CDE', factoryDbName: 'CDE', color: '#0D9488', prodTable: 'production_cde',
+    groups: [
+      { name: 'งานตักขน', allocationMode: 'flat_per_ton', items: ['ต้นทุนวัตถุดิบ','งานตักป้อนและจำหน่าย','งานตักขนย้ายหินและตะกอน'] },
+      { name: 'งานล้างหิน', allocationMode: 'revenue_share', items: ['ค่าผ่อนเครื่องจักร','ค่าไฟฟ้า','ค่าสารพอลิเมอร์','ค่าอะไหล่+ค่าซ่อม','ค่าจ้างพนักงานคุมเครื่องจักร'] },
+    ],
+    products: [
+      { label: 'หิน 2 พิเศษ (ขนย้ายอุโมงค์โรง2)', defaultPrice: 190 },
+      { label: 'หิน 2 พิเศษ (ขายตรงเครื่องจักร)', defaultPrice: 190 },
+      { label: 'หิน 3/4"ล้าง ORU', defaultPrice: 230 },
+      { label: 'หิน 3/4"ล้างหินคลุก', defaultPrice: 200, prodKey: 'stone_3_4_ton', saleStoneType: 'หิน 3/4' },
+      { label: 'หินเกล็ดเม็ดเล็ก (ผสมโรง2)', defaultPrice: 135, prodKey: 'stone_screening_3_8_ton', saleStoneType: 'หิน 3/8' },
+      { label: 'หินเกล็ดเม็ดเล็ก (ขายตรงเครื่องจักร)', defaultPrice: 135 },
+      { label: 'M sand', defaultPrice: 90, prodKey: 'msand_ton', saleStoneType: 'M-sand' },
+      { label: 'silk ตะกอน', defaultPrice: 30, prodKey: 'silk_sediment_ton' },
+    ],
+  },
+  propel: {
+    label: 'Propel', factoryDbName: 'Propel', color: '#0891B2', prodTable: 'production_propel',
+    groups: [
+      { name: 'งานตักขน', allocationMode: 'flat_per_ton', items: ['ต้นทุนวัตถุดิบ','งานตักป้อนและจำหน่าย','งานตักขนย้ายหินและตะกอน'] },
+      { name: 'งานล้างหิน', allocationMode: 'revenue_share', items: ['ค่าผ่อนเครื่องจักร','ค่าไฟฟ้า','ค่าสารพอลิเมอร์','ค่าอะไหล่+ค่าซ่อม','ค่าจ้างพนักงานคุมเครื่องจักร'] },
+    ],
+    products: [
+      { label: 'หิน 2 พิเศษ', defaultPrice: 190 },
+      { label: 'หิน 1/2"', defaultPrice: 350, prodKey: 'stone_1_2_ton' },
+      { label: 'หิน 3/4"ล้าง ORU', defaultPrice: 230 },
+      { label: 'หิน 3/4"ล้างหินคลุก', defaultPrice: 230, prodKey: 'stone_3_4_ton', saleStoneType: 'หิน 3/4' },
+      { label: 'หินเกล็ด', defaultPrice: 135, prodKey: 'stone_screening_3_8_ton', saleStoneType: 'หิน 3/8' },
+      { label: 'M-Sand', defaultPrice: 100, prodKey: 'msand_ton', saleStoneType: 'M-sand' },
+      { label: 'P-Sand', defaultPrice: 100 },
+      { label: 'silk ตะกอน', defaultPrice: 30, prodKey: 'silk_sediment_ton' },
+    ],
+  },
+  mobile: {
+    label: 'Mobile Crushing Plant', factoryDbName: 'Mobile Plant', color: '#EA580C', prodTable: 'production_mobile',
+    groups: [
+      { name: 'งานตักขน', allocationMode: 'flat_per_ton', items: ['ต้นทุนวัตถุดิบ (สานนท์)','ต้นทุนวัตถุดิบ (ภ.ทรัพย์ศิริ)','ต้นทุนวัตถุดิบ (ศิลาชัย)','งานตักจำหน่าย'] },
+      { name: 'งานโม่หิน', allocationMode: 'revenue_share', items: ['ค่าเช่าเครื่องจักร','ค่าผ่อนเครื่องจักร','ค่าไฟฟ้า','ค่าน้ำมัน','ค่าอะไหล่+ค่าซ่อม','ค่าจ้างพนักงานคุมเครื่องจักร'] },
+    ],
+    // หมายเหตุ: ยังไม่ผูก prodKey/saleStoneType ให้ Mobile Plant — รอผู้ใช้ยืนยัน mapping QA/QH/QC กับคอลัมน์จริง
+    products: [
+      { label: 'หิน 3/4"QA', defaultPrice: 230 },
+      { label: 'หิน 3/4"QH', defaultPrice: 230 },
+      { label: 'หิน 3/4"QC', defaultPrice: 230 },
+      { label: 'หิน 3/8"', defaultPrice: 150 },
+      { label: 'หินฝุ่น QA', defaultPrice: 60 },
+      { label: 'หินฝุ่น QH', defaultPrice: 60 },
+      { label: 'หินคลุก', defaultPrice: 60 },
+    ],
+  },
+};
+
+// คำนวณค่าที่สืบเนื่อง (derived) ทั้งหมดของเดือนต้นทุนหนึ่งเดือน จาก groups (รายการต้นทุน) + products (ราคา/ปริมาณ)
+// ตรวจสอบสูตรนี้แล้วด้วย Node.js เทียบกับตัวเลขจริงจากไฟล์ Excel ต้นฉบับทั้ง 5 ไฟล์ (CDE, Propel, Mobile Plant
+// ทั้งฐานขายจริงและฐานผลิต) ตรงกันทุกจุด (2026-12-12)
+function calcCostMonthDerived(groups, products) {
+  const groupTotals = groups.map(g => {
+    const total = g.items.reduce((s,it) => s + (Number(it.amount_baht)||0), 0);
+    return {
+      name: g.name,
+      allocationMode: g.allocationMode,
+      total,
+      items: g.items.map(it => ({ ...it, amount_baht: Number(it.amount_baht)||0, pctOfGroup: total > 0 ? (Number(it.amount_baht)||0) / total * 100 : 0 })),
+    };
+  });
+  const totalCost = groupTotals.reduce((s,g) => s + g.total, 0);
+
+  const totalQtyProduced = products.reduce((s,p) => s + (Number(p.qty_produced_ton)||0), 0);
+  const totalQtySold     = products.reduce((s,p) => s + (Number(p.qty_sold_ton)||0), 0);
+  const revenueProduced  = products.reduce((s,p) => s + (Number(p.qty_produced_ton)||0) * (Number(p.price_per_ton)||0), 0);
+  const revenueSold      = products.reduce((s,p) => s + (Number(p.qty_sold_ton)||0) * (Number(p.price_per_ton)||0), 0);
+
+  const flatGroupsTotal = groupTotals.filter(g=>g.allocationMode==='flat_per_ton').reduce((s,g)=>s+g.total,0);
+  const flatPerTon = totalQtyProduced > 0 ? flatGroupsTotal / totalQtyProduced : 0;
+  const shareGroupsTotal = groupTotals.filter(g=>g.allocationMode==='revenue_share').reduce((s,g)=>s+g.total,0);
+
+  const perProduct = products.map(p => {
+    const qtySold = Number(p.qty_sold_ton)||0;
+    const qtyProduced = Number(p.qty_produced_ton)||0;
+    const price = Number(p.price_per_ton)||0;
+    const valueSold = qtySold*price;
+    const valueProduced = qtyProduced*price;
+    const shareBySold = revenueSold>0 ? valueSold/revenueSold : 0;
+    const shareByProduced = revenueProduced>0 ? valueProduced/revenueProduced : 0;
+    const costAllocSold = shareGroupsTotal * shareBySold;
+    const costAllocProduced = shareGroupsTotal * shareByProduced;
+    const machineCostPerTon = qtyProduced>0 ? costAllocProduced/qtyProduced : 0;
+    const productCostPerTon = machineCostPerTon + flatPerTon;
+    return {
+      ...p, qtySold, qtyProduced, price, valueSold, valueProduced,
+      shareBySold, shareByProduced, costAllocSold, costAllocProduced, machineCostPerTon, flatPerTon, productCostPerTon,
+    };
+  });
+
+  return {
+    groupTotals, totalCost, totalQtyProduced, totalQtySold,
+    revenueProduced, revenueSold, flatPerTon, shareGroupsTotal,
+    perProduct, profitSold: revenueSold - totalCost, profitProduced: revenueProduced - totalCost,
+  };
+}
 
 // factories.name -> { plantKey, table, color } — ใช้หาตารางยอดผลิตของโรงงานแบบ dynamic
 // (Executive Summary / รายงานรายปี) แทนการ hardcode ชื่อโรงงานซ้ำอีกที่
@@ -11671,6 +11799,547 @@ async function renderDashboardExecutive(container) {
     container.innerHTML = `<div class="bg-red-50 rounded-2xl p-6 text-red-600 text-sm">โหลดข้อมูลไม่สำเร็จ: ${err.message}</div>`;
   }
   refreshIcons();
+}
+
+// =====================================================================
+// SECTION 26D: MANAGE — ต้นทุน-กำไร (production_cost_month/_items/_products)
+// =====================================================================
+// โมดูลนี้สร้างตามไฟล์ Excel ต้นทุน-รายได้-กำไรที่ผู้ใช้ส่งมา 2026-12-12 (ดู PRODUCTION.md "2026-12-12")
+// ครอบคลุม 3 โรงงานที่มีไฟล์ตัวอย่าง: CDE, Propel, Mobile Plant (ดู COST_MODULE_PLANTS ด้านบน)
+// ต้องรัน production_cost_schema.sql ใน Supabase ก่อนใช้งานเมนูนี้
+const _costManageState = { plantKey: 'cde', year: new Date().getFullYear() };
+
+function renderManageCost(container) {
+  const yearNow = new Date().getFullYear();
+  const yearOpts = Array.from({length:5},(_,i)=>yearNow-i).map(y=>`<option value="${y}" ${y===_costManageState.year?'selected':''}>${y+543}</option>`).join('');
+  const plantTabs = Object.entries(COST_MODULE_PLANTS).map(([key,c]) => `
+    <button onclick="_costManageState.plantKey='${key}';renderManageCost(document.getElementById('app-container'))"
+      class="px-4 py-2 rounded-xl text-sm font-semibold transition ${_costManageState.plantKey===key ? 'text-white' : 'text-secondary-500 bg-secondary-50 hover:bg-secondary-100'}"
+      style="${_costManageState.plantKey===key ? `background:${c.color}` : ''}">${c.label}</button>`).join('');
+  container.innerHTML = `
+    <div class="space-y-4 fade-in">
+      <div class="flex flex-wrap items-center justify-between gap-3">
+        <h2 class="text-xl font-semibold text-secondary-800 flex items-center gap-2">
+          <i data-lucide="calculator" class="w-5 h-5 text-primary-600"></i>ต้นทุน-รายได้-กำไรรายเดือน
+        </h2>
+        <div class="flex flex-wrap items-center gap-2">
+          <select id="cost-m-year" onchange="_costManageState.year=parseInt(this.value);renderCostMonthList()" class="border border-secondary-200 rounded-xl px-3 py-2 text-sm">${yearOpts}</select>
+          <button onclick="openCostMonthPicker()" class="flex items-center gap-2 px-4 py-2 bg-primary-600 text-white rounded-xl text-sm font-semibold hover:bg-primary-700 shadow-sm">
+            <i data-lucide="plus" class="w-4 h-4"></i> เพิ่ม/แก้ไขเดือน
+          </button>
+        </div>
+      </div>
+      <div class="flex flex-wrap gap-2">${plantTabs}</div>
+      <p class="text-xs text-secondary-400">บันทึกรายการต้นทุนและราคา/ปริมาณสินค้ารายเดือนต่อโรงงาน ระบบจะคำนวณสัดส่วนต้นทุนและกำไร-ขาดทุนให้อัตโนมัติ (ทั้งฐาน "ขายจริง" และฐาน "ผลิต" เหมือนไฟล์ Excel เดิม)</p>
+      <div id="cost-m-list-block"></div>
+    </div>`;
+  refreshIcons();
+  renderCostMonthList();
+}
+
+async function renderCostMonthList() {
+  const el = document.getElementById('cost-m-list-block');
+  if (!el) return;
+  el.innerHTML = `<div class="text-center py-8 text-secondary-400 text-sm">กำลังโหลด...</div>`;
+  const plantKey = _costManageState.plantKey;
+  const year = _costManageState.year;
+  try {
+    const { data: months, error } = await db.from('production_cost_month')
+      .select('id,cost_year,cost_month,status')
+      .eq('plant_key', plantKey).eq('cost_year', year).order('cost_month');
+    if (error) throw error;
+    if (!months || !months.length) {
+      el.innerHTML = `<div class="bg-white rounded-2xl shadow-sm border border-secondary-100 p-8 text-center text-sm text-secondary-400">ยังไม่มีข้อมูลต้นทุนปี ${year+543} ของ ${COST_MODULE_PLANTS[plantKey].label}</div>`;
+      return;
+    }
+    const monthIds = months.map(m => m.id);
+    const [{ data: allItems }, { data: allProducts }] = await Promise.all([
+      db.from('production_cost_items').select('cost_month_id,amount_baht').in('cost_month_id', monthIds),
+      db.from('production_cost_products').select('cost_month_id,price_per_ton,qty_sold_ton,qty_produced_ton').in('cost_month_id', monthIds),
+    ]);
+    const rows = months.map(m => {
+      const totalCost = (allItems||[]).filter(it=>it.cost_month_id===m.id).reduce((s,it)=>s+(Number(it.amount_baht)||0),0);
+      const prods = (allProducts||[]).filter(p=>p.cost_month_id===m.id);
+      const revenueSold = prods.reduce((s,p)=>s+(Number(p.qty_sold_ton)||0)*(Number(p.price_per_ton)||0),0);
+      const revenueProduced = prods.reduce((s,p)=>s+(Number(p.qty_produced_ton)||0)*(Number(p.price_per_ton)||0),0);
+      return { ...m, totalCost, revenueSold, revenueProduced, profitSold: revenueSold-totalCost, profitProduced: revenueProduced-totalCost };
+    });
+    el.innerHTML = `<div class="bg-white rounded-2xl shadow-sm border border-secondary-100 overflow-x-auto">
+      <table class="w-full text-sm border-collapse">
+        <thead class="bg-secondary-50">
+          <tr>
+            <th class="px-3 py-2 text-left text-secondary-500 text-xs">เดือน</th>
+            <th class="px-3 py-2 text-right text-secondary-500 text-xs">ค่าใช้จ่ายรวม</th>
+            <th class="px-3 py-2 text-right text-secondary-500 text-xs">รายได้ขายจริง</th>
+            <th class="px-3 py-2 text-right text-secondary-500 text-xs">กำไรขายจริง</th>
+            <th class="px-3 py-2 text-right text-secondary-500 text-xs">กำไรฐานผลิต</th>
+            <th class="px-3 py-2 text-center text-secondary-400 text-xs">จัดการ</th>
+          </tr>
+        </thead>
+        <tbody>${rows.map(r => `<tr class="border-b border-secondary-100 hover:bg-secondary-50">
+          <td class="px-3 py-2 font-medium text-secondary-700 cursor-pointer" onclick="openCostMonthEditor('${plantKey}',${year},${r.cost_month})">${monthNameTH(r.cost_month)}</td>
+          <td class="px-3 py-2 text-right">${fmtNum(r.totalCost,0)}</td>
+          <td class="px-3 py-2 text-right">${fmtNum(r.revenueSold,0)}</td>
+          <td class="px-3 py-2 text-right font-semibold ${r.profitSold>=0?'text-green-600':'text-red-500'}">${fmtNum(r.profitSold,0)}</td>
+          <td class="px-3 py-2 text-right font-semibold ${r.profitProduced>=0?'text-green-600':'text-red-500'}">${fmtNum(r.profitProduced,0)}</td>
+          <td class="px-3 py-2 text-center whitespace-nowrap">
+            <button onclick="openCostMonthEditor('${plantKey}',${year},${r.cost_month})" class="text-xs px-2 py-1 rounded-lg border border-secondary-200 text-secondary-500 hover:bg-secondary-100 mr-1">แก้ไข</button>
+            <button onclick="deleteCostMonth('${r.id}','${plantKey}',${year},${r.cost_month})" class="text-xs px-2 py-1 rounded-lg border border-red-200 text-red-500 hover:bg-red-50">ลบ</button>
+          </td>
+        </tr>`).join('')}</tbody>
+      </table>
+    </div>`;
+  } catch(err) {
+    el.innerHTML = `<div class="text-red-500 text-sm p-4">โหลดข้อมูลไม่สำเร็จ: ${err.message}</div>`;
+  }
+}
+
+function openCostMonthPicker() {
+  const plantKey = _costManageState.plantKey;
+  const year = _costManageState.year;
+  const monthOpts = Array.from({length:12},(_,i)=>i+1).map(m=>`<option value="${m}">${monthNameTH(m)}</option>`).join('');
+  showModal({
+    title: `เลือกเดือน — ${COST_MODULE_PLANTS[plantKey].label} ปี ${year+543}`,
+    bodyHtml: `<div><label class="text-xs text-secondary-500 mb-1 block">เดือน</label>
+      <select id="cost-picker-month" class="w-full border border-secondary-200 rounded-xl px-3 py-2 text-sm">${monthOpts}</select></div>`,
+    confirmText: 'ไปกรอกข้อมูล',
+    onConfirm: () => {
+      const m = parseInt(document.getElementById('cost-picker-month').value);
+      openCostMonthEditor(plantKey, year, m);
+    },
+  });
+}
+
+// ดึง "ปริมาณผลิต" อัตโนมัติจากตาราง production_* (เฉพาะแถวที่อนุมัติแล้ว) และ "ยอดขายจริง" จากตาราง sales
+// ของเดือน/ปีที่ระบุ คืนค่าเป็น map: prodKey -> ตัน และ stone_type (sales) -> ตัน
+async function fetchCostAutoQty(plantKey, year, month) {
+  const cfg = COST_MODULE_PLANTS[plantKey];
+  const mm = pad2(month);
+  const dateFrom = `${year}-${mm}-01`;
+  const lastDay = new Date(year, month, 0).getDate();
+  const dateTo = `${year}-${mm}-${pad2(lastDay)}`;
+  const prodQtyByKey = {};
+  const salesQtyByType = {};
+  try {
+    if (cfg.prodTable) {
+      const { data } = await db.from(cfg.prodTable).select('*').eq('status','approved')
+        .gte('production_date', dateFrom).lte('production_date', dateTo);
+      (data||[]).forEach(r => {
+        Object.keys(r).forEach(k => {
+          if (k.endsWith('_ton')) prodQtyByKey[k] = (prodQtyByKey[k]||0) + (Number(r[k])||0);
+        });
+      });
+    }
+    const { data: salesData } = await db.from('sales').select('stone_type,quantity_ton,factory_name,factory_code')
+      .gte('sale_date', dateFrom).lte('sale_date', dateTo);
+    (salesData||[]).forEach(r => {
+      const fname = normalizeFactoryName(r.factory_name || r.factory_code || '');
+      if (fname !== cfg.factoryDbName && fname !== normalizeFactoryName(cfg.factoryDbName)) return;
+      const st = r.stone_type || '';
+      salesQtyByType[st] = (salesQtyByType[st]||0) + (Number(r.quantity_ton)||0);
+    });
+  } catch(err) {
+    console.warn('fetchCostAutoQty error:', err);
+  }
+  return { prodQtyByKey, salesQtyByType };
+}
+
+let _costEditorState = null; // { plantKey, year, month, monthId, status, groups:[{name,allocationMode,items:[{item_name,amount_baht}]}], products:[{label,price_per_ton,qty_sold_ton,qty_produced_ton,prodKey,saleStoneType}] }
+
+async function openCostMonthEditor(plantKey, year, month) {
+  const container = document.getElementById('app-container');
+  if (!container) return;
+  const cfg = COST_MODULE_PLANTS[plantKey];
+  container.innerHTML = `<div class="text-center py-10 text-secondary-400 text-sm">กำลังโหลด...</div>`;
+
+  let monthRow = null, items = [], products = [];
+  try {
+    const { data: mRows } = await db.from('production_cost_month').select('*')
+      .eq('plant_key', plantKey).eq('cost_year', year).eq('cost_month', month).limit(1);
+    monthRow = (mRows && mRows[0]) || null;
+    if (monthRow) {
+      const [{ data: itemRows }, { data: prodRows }] = await Promise.all([
+        db.from('production_cost_items').select('*').eq('cost_month_id', monthRow.id).order('sort_order'),
+        db.from('production_cost_products').select('*').eq('cost_month_id', monthRow.id).order('sort_order'),
+      ]);
+      items = itemRows || [];
+      products = prodRows || [];
+    }
+  } catch(err) {
+    showToast('โหลดข้อมูลไม่สำเร็จ: ' + err.message, 'error');
+  }
+
+  // ถ้ายังไม่เคยสร้างเดือนนี้ → เตรียมค่าเริ่มต้นจาก template + auto-pull ปริมาณ
+  let groups;
+  if (items.length) {
+    groups = cfg.groups.map(g => ({
+      name: g.name, allocationMode: g.allocationMode,
+      items: items.filter(it => it.group_name === g.name).map(it => ({ item_name: it.item_name, amount_baht: Number(it.amount_baht)||0 })),
+    }));
+  } else {
+    groups = cfg.groups.map(g => ({ name: g.name, allocationMode: g.allocationMode, items: g.items.map(name => ({ item_name: name, amount_baht: 0 })) }));
+  }
+
+  let productRows;
+  if (products.length) {
+    productRows = products.map(p => ({
+      label: p.stone_type, price_per_ton: p.price_per_ton, qty_sold_ton: Number(p.qty_sold_ton)||0, qty_produced_ton: Number(p.qty_produced_ton)||0,
+      prodKey: p.source_product_key || null, saleStoneType: p.source_stone_type || null,
+    }));
+  } else {
+    const { prodQtyByKey, salesQtyByType } = await fetchCostAutoQty(plantKey, year, month);
+    productRows = cfg.products.map(p => ({
+      label: p.label, price_per_ton: p.defaultPrice ?? null,
+      qty_produced_ton: p.prodKey ? (prodQtyByKey[p.prodKey]||0) : 0,
+      qty_sold_ton: p.saleStoneType ? (salesQtyByType[p.saleStoneType]||0) : 0,
+      prodKey: p.prodKey || null, saleStoneType: p.saleStoneType || null,
+    }));
+  }
+
+  _costEditorState = { plantKey, year, month, monthId: monthRow?.id || null, groups, products: productRows };
+  renderCostEditorPage();
+}
+
+function renderCostEditorPage() {
+  const container = document.getElementById('app-container');
+  const st = _costEditorState;
+  const cfg = COST_MODULE_PLANTS[st.plantKey];
+  const groupsHtml = st.groups.map((g, gi) => `
+    <div class="bg-white rounded-2xl shadow-sm border border-secondary-100 p-4">
+      <div class="flex items-center justify-between mb-3">
+        <h3 class="text-sm font-semibold text-secondary-800">${escapeHtml(g.name)}
+          <span class="text-xs font-normal text-secondary-400">(${g.allocationMode==='flat_per_ton' ? 'เฉลี่ยเท่ากันทุกตัน' : 'จัดสรรตามสัดส่วนรายได้'})</span>
+        </h3>
+        <button onclick="costEditorAddItem(${gi})" class="text-xs px-2 py-1 rounded-lg border border-secondary-200 text-secondary-500 hover:bg-secondary-100 flex items-center gap-1">
+          <i data-lucide="plus" class="w-3 h-3"></i>เพิ่มรายการ</button>
+      </div>
+      <div class="space-y-2">
+        ${g.items.map((it, ii) => `<div class="flex items-center gap-2">
+          <input value="${escapeHtml(it.item_name)}" oninput="costEditorUpdate()" data-cost-item-name="${gi}:${ii}" class="flex-1 border border-secondary-200 rounded-xl px-3 py-1.5 text-xs" />
+          <input type="number" step="any" value="${it.amount_baht||''}" oninput="costEditorUpdate()" data-cost-item-amount="${gi}:${ii}" placeholder="บาท" class="w-32 border border-secondary-200 rounded-xl px-3 py-1.5 text-xs text-right" />
+          <button onclick="costEditorRemoveItem(${gi},${ii})" class="text-red-400 hover:text-red-600"><i data-lucide="trash-2" class="w-3.5 h-3.5"></i></button>
+        </div>`).join('')}
+      </div>
+    </div>`).join('');
+
+  const productsHtml = st.products.map((p, pi) => `<tr>
+    <td class="px-2 py-1.5"><input value="${escapeHtml(p.label)}" oninput="costEditorUpdate()" data-cost-prod-label="${pi}" class="w-full border border-secondary-200 rounded-lg px-2 py-1 text-xs" /></td>
+    <td class="px-2 py-1.5"><input type="number" step="any" value="${p.price_per_ton??''}" oninput="costEditorUpdate()" data-cost-prod-price="${pi}" placeholder="ราคา" class="w-20 border border-secondary-200 rounded-lg px-2 py-1 text-xs text-right" /></td>
+    <td class="px-2 py-1.5"><input type="number" step="any" value="${p.qty_sold_ton||''}" oninput="costEditorUpdate()" data-cost-prod-sold="${pi}" placeholder="0" class="w-24 border border-secondary-200 rounded-lg px-2 py-1 text-xs text-right" /></td>
+    <td class="px-2 py-1.5"><input type="number" step="any" value="${p.qty_produced_ton||''}" oninput="costEditorUpdate()" data-cost-prod-produced="${pi}" placeholder="0" class="w-24 border border-secondary-200 rounded-lg px-2 py-1 text-xs text-right" /></td>
+    <td class="px-2 py-1.5 text-center"><button onclick="costEditorRemoveProduct(${pi})" class="text-red-400 hover:text-red-600"><i data-lucide="trash-2" class="w-3.5 h-3.5"></i></button></td>
+  </tr>`).join('');
+
+  container.innerHTML = `
+    <div class="space-y-4 fade-in">
+      <div class="flex items-center justify-between gap-3">
+        <h2 class="text-xl font-semibold text-secondary-800 flex items-center gap-2">
+          <i data-lucide="calculator" class="w-5 h-5" style="color:${cfg.color}"></i>
+          ต้นทุน-กำไร ${cfg.label} — ${monthNameTH(st.month)} ${st.year+543}
+        </h2>
+        <button onclick="renderManageCost(document.getElementById('app-container'))" class="text-sm text-secondary-500 hover:text-secondary-800 flex items-center gap-1">
+          <i data-lucide="arrow-left" class="w-4 h-4"></i>กลับ
+        </button>
+      </div>
+
+      <div id="cost-editor-summary"></div>
+
+      <div class="grid grid-cols-1 lg:grid-cols-2 gap-4">${groupsHtml}</div>
+
+      <div class="bg-white rounded-2xl shadow-sm border border-secondary-100 p-4">
+        <div class="flex items-center justify-between mb-3">
+          <h3 class="text-sm font-semibold text-secondary-800">รายการสินค้า (ราคา/ปริมาณ)</h3>
+          <div class="flex gap-2">
+            <button onclick="costEditorAutoFill()" class="text-xs px-2 py-1 rounded-lg border border-primary-200 text-primary-600 hover:bg-primary-50 flex items-center gap-1">
+              <i data-lucide="refresh-cw" class="w-3 h-3"></i>ดึงยอดขาย/ยอดผลิตอัตโนมัติ</button>
+            <button onclick="costEditorAddProduct()" class="text-xs px-2 py-1 rounded-lg border border-secondary-200 text-secondary-500 hover:bg-secondary-100 flex items-center gap-1">
+              <i data-lucide="plus" class="w-3 h-3"></i>เพิ่มสินค้า</button>
+          </div>
+        </div>
+        <p class="text-xs text-secondary-400 mb-2">ยอดขายจริง/ปริมาณผลิต ที่ดึงอัตโนมัติมาแล้ว แก้ไขเป็นตัวเลขเองได้ตามจริงเสมอ</p>
+        <div class="overflow-x-auto">
+          <table class="w-full text-xs border-collapse">
+            <thead class="bg-secondary-50">
+              <tr>
+                <th class="px-2 py-1.5 text-left text-secondary-500">สินค้า</th>
+                <th class="px-2 py-1.5 text-right text-secondary-500">ราคา (บาท/ตัน)</th>
+                <th class="px-2 py-1.5 text-right text-secondary-500">ยอดขายจริง (ตัน)</th>
+                <th class="px-2 py-1.5 text-right text-secondary-500">ปริมาณผลิต (ตัน)</th>
+                <th class="px-2 py-1.5"></th>
+              </tr>
+            </thead>
+            <tbody>${productsHtml}</tbody>
+          </table>
+        </div>
+      </div>
+
+      <div id="cost-editor-breakdown"></div>
+
+      <div class="flex justify-end gap-2 pb-6">
+        <button onclick="saveCostMonth()" class="px-5 py-2.5 bg-primary-600 text-white rounded-xl text-sm font-semibold hover:bg-primary-700 shadow-sm">บันทึกข้อมูลเดือนนี้</button>
+      </div>
+    </div>`;
+  refreshIcons();
+  costEditorUpdate();
+}
+
+function costEditorReadDom() {
+  const st = _costEditorState;
+  qsa('[data-cost-item-name]').forEach(inp => {
+    const [gi,ii] = inp.dataset.costItemName.split(':').map(Number);
+    if (st.groups[gi]?.items[ii]) st.groups[gi].items[ii].item_name = inp.value;
+  });
+  qsa('[data-cost-item-amount]').forEach(inp => {
+    const [gi,ii] = inp.dataset.costItemAmount.split(':').map(Number);
+    if (st.groups[gi]?.items[ii]) st.groups[gi].items[ii].amount_baht = parseLooseNumber(inp.value) || 0;
+  });
+  qsa('[data-cost-prod-label]').forEach(inp => { const pi=Number(inp.dataset.costProdLabel); if (st.products[pi]) st.products[pi].label = inp.value; });
+  qsa('[data-cost-prod-price]').forEach(inp => { const pi=Number(inp.dataset.costProdPrice); if (st.products[pi]) { const n=parseLooseNumber(inp.value); st.products[pi].price_per_ton = isNaN(n)?null:n; } });
+  qsa('[data-cost-prod-sold]').forEach(inp => { const pi=Number(inp.dataset.costProdSold); if (st.products[pi]) { const n=parseLooseNumber(inp.value); st.products[pi].qty_sold_ton = isNaN(n)?0:n; } });
+  qsa('[data-cost-prod-produced]').forEach(inp => { const pi=Number(inp.dataset.costProdProduced); if (st.products[pi]) { const n=parseLooseNumber(inp.value); st.products[pi].qty_produced_ton = isNaN(n)?0:n; } });
+}
+
+function costEditorUpdate() {
+  costEditorReadDom();
+  const st = _costEditorState;
+  const derived = calcCostMonthDerived(st.groups, st.products.map(p => ({ price_per_ton: p.price_per_ton, qty_sold_ton: p.qty_sold_ton, qty_produced_ton: p.qty_produced_ton, stone_type: p.label })));
+
+  const summaryEl = document.getElementById('cost-editor-summary');
+  if (summaryEl) {
+    const card = (label, value, color) => `<div class="bg-white rounded-2xl shadow-sm border border-secondary-100 p-4">
+      <div class="text-xs text-secondary-400 mb-1">${label}</div>
+      <div class="text-xl font-bold" style="color:${color||'#1e293b'}">${fmtNum(value,0)}</div>
+    </div>`;
+    summaryEl.innerHTML = `<div class="grid grid-cols-2 lg:grid-cols-5 gap-3">
+      ${card('ค่าใช้จ่ายรวม', derived.totalCost)}
+      ${card('รายได้ขายจริง', derived.revenueSold)}
+      ${card('กำไร(ขาดทุน) ขายจริง', derived.profitSold, derived.profitSold>=0?'#16a34a':'#dc2626')}
+      ${card('รายได้ฐานผลิต', derived.revenueProduced)}
+      ${card('กำไร(ขาดทุน) ฐานผลิต', derived.profitProduced, derived.profitProduced>=0?'#16a34a':'#dc2626')}
+    </div>`;
+  }
+
+  const bdEl = document.getElementById('cost-editor-breakdown');
+  if (bdEl) {
+    bdEl.innerHTML = `<div class="bg-white rounded-2xl shadow-sm border border-secondary-100 p-4 overflow-x-auto">
+      <h3 class="text-sm font-semibold text-secondary-800 mb-3">สรุปต้นทุนต่อผลิตภัณฑ์ (คำนวณอัตโนมัติ)</h3>
+      <table class="w-full text-xs border-collapse">
+        <thead class="bg-secondary-50">
+          <tr>
+            <th class="px-2 py-1.5 text-left text-secondary-500">สินค้า</th>
+            <th class="px-2 py-1.5 text-right text-secondary-500">ค่าใช้จ่าย (ขายจริง)</th>
+            <th class="px-2 py-1.5 text-right text-secondary-500">ต้นทุนวัตถุดิบ บาท/ตัน</th>
+            <th class="px-2 py-1.5 text-right text-secondary-500">ต้นทุนเครื่องจักร บาท/ตัน</th>
+            <th class="px-2 py-1.5 text-right text-secondary-500">ต้นทุนผลิตภัณฑ์ บาท/ตัน</th>
+          </tr>
+        </thead>
+        <tbody>${derived.perProduct.map(p => `<tr class="border-b border-secondary-100">
+          <td class="px-2 py-1.5">${escapeHtml(p.stone_type)}</td>
+          <td class="px-2 py-1.5 text-right">${fmtNum(p.costAllocSold,0)}</td>
+          <td class="px-2 py-1.5 text-right">${p.qtyProduced>0?fmtNum(p.flatPerTon,2):'-'}</td>
+          <td class="px-2 py-1.5 text-right">${p.qtyProduced>0?fmtNum(p.machineCostPerTon,2):'-'}</td>
+          <td class="px-2 py-1.5 text-right font-semibold">${p.qtyProduced>0?fmtNum(p.productCostPerTon,2):'-'}</td>
+        </tr>`).join('')}</tbody>
+      </table>
+    </div>`;
+  }
+  refreshIcons();
+}
+
+function costEditorAddItem(gi) {
+  costEditorReadDom();
+  _costEditorState.groups[gi].items.push({ item_name: '', amount_baht: 0 });
+  renderCostEditorPage();
+}
+function costEditorRemoveItem(gi, ii) {
+  costEditorReadDom();
+  _costEditorState.groups[gi].items.splice(ii, 1);
+  renderCostEditorPage();
+}
+function costEditorAddProduct() {
+  costEditorReadDom();
+  _costEditorState.products.push({ label: '', price_per_ton: null, qty_sold_ton: 0, qty_produced_ton: 0, prodKey: null, saleStoneType: null });
+  renderCostEditorPage();
+}
+function costEditorRemoveProduct(pi) {
+  costEditorReadDom();
+  _costEditorState.products.splice(pi, 1);
+  renderCostEditorPage();
+}
+async function costEditorAutoFill() {
+  costEditorReadDom();
+  const st = _costEditorState;
+  const { prodQtyByKey, salesQtyByType } = await fetchCostAutoQty(st.plantKey, st.year, st.month);
+  st.products.forEach(p => {
+    if (p.prodKey) p.qty_produced_ton = prodQtyByKey[p.prodKey] || 0;
+    if (p.saleStoneType) p.qty_sold_ton = salesQtyByType[p.saleStoneType] || 0;
+  });
+  showToast('ดึงยอดขาย/ยอดผลิตอัตโนมัติแล้ว (เฉพาะรายการที่ผูก mapping ไว้)', 'success');
+  renderCostEditorPage();
+}
+
+async function saveCostMonth() {
+  costEditorReadDom();
+  const st = _costEditorState;
+  try {
+    const { data: upserted, error: mErr } = await db.from('production_cost_month')
+      .upsert({ id: st.monthId || undefined, plant_key: st.plantKey, cost_year: st.year, cost_month: st.month, status: 'draft', created_by: currentUser?.id || null },
+              { onConflict: 'plant_key,cost_year,cost_month' })
+      .select().limit(1);
+    if (mErr) throw mErr;
+    const monthId = upserted[0].id;
+    st.monthId = monthId;
+
+    await db.from('production_cost_items').delete().eq('cost_month_id', monthId);
+    await db.from('production_cost_products').delete().eq('cost_month_id', monthId);
+
+    const itemRows = [];
+    st.groups.forEach(g => g.items.forEach((it, idx) => {
+      if (!it.item_name && !it.amount_baht) return;
+      itemRows.push({ cost_month_id: monthId, group_name: g.name, item_name: it.item_name, amount_baht: it.amount_baht||0, sort_order: idx });
+    }));
+    const prodRows = st.products.map((p, idx) => ({
+      cost_month_id: monthId, stone_type: p.label, price_per_ton: p.price_per_ton,
+      qty_sold_ton: p.qty_sold_ton||0, qty_produced_ton: p.qty_produced_ton||0,
+      source_stone_type: p.saleStoneType || null, source_product_key: p.prodKey || null, sort_order: idx,
+    })).filter(p => p.stone_type);
+
+    if (itemRows.length) { const { error } = await db.from('production_cost_items').insert(itemRows); if (error) throw error; }
+    if (prodRows.length) { const { error } = await db.from('production_cost_products').insert(prodRows); if (error) throw error; }
+
+    showToast('บันทึกข้อมูลต้นทุนเรียบร้อย', 'success');
+    renderManageCost(document.getElementById('app-container'));
+  } catch(err) {
+    showToast('บันทึกไม่สำเร็จ: ' + err.message, 'error');
+  }
+}
+
+async function deleteCostMonth(id, plantKey, year, month) {
+  if (!confirm(`ลบข้อมูลต้นทุน ${monthNameTH(month)} ${year+543} ของ ${COST_MODULE_PLANTS[plantKey].label}?\nไม่สามารถกู้คืนได้`)) return;
+  try {
+    const { error } = await db.from('production_cost_month').delete().eq('id', id);
+    if (error) throw error;
+    showToast('ลบเรียบร้อย', 'success');
+    renderCostMonthList();
+  } catch(err) {
+    showToast('ลบไม่สำเร็จ: ' + err.message, 'error');
+  }
+}
+
+// =====================================================================
+// SECTION 26E: DASHBOARD — ต้นทุน-กำไร (dash-cost)
+// =====================================================================
+const _costDashState = { plantKey: 'cde', year: new Date().getFullYear(), month: new Date().getMonth()+1 };
+
+function renderDashboardCost(container) {
+  const yearNow = new Date().getFullYear();
+  const yearOpts = Array.from({length:5},(_,i)=>yearNow-i).map(y=>`<option value="${y}" ${y===_costDashState.year?'selected':''}>${y+543}</option>`).join('');
+  const monthOpts = Array.from({length:12},(_,i)=>i+1).map(m=>`<option value="${m}" ${m===_costDashState.month?'selected':''}>${monthNameTH(m)}</option>`).join('');
+  const plantTabs = Object.entries(COST_MODULE_PLANTS).map(([key,c]) => `
+    <button data-plant-key="${key}" onclick="_costDashState.plantKey='${key}';loadCostDashData()"
+      class="cost-d-plant-tab px-4 py-2 rounded-xl text-sm font-semibold transition ${_costDashState.plantKey===key ? 'text-white' : 'dash-dark-text-muted'}"
+      style="${_costDashState.plantKey===key ? `background:${c.color}` : 'background:rgba(255,255,255,.05)'}">${c.label}</button>`).join('');
+  container.innerHTML = `
+    <div class="dash-dark-bg -m-4 sm:-m-6 p-4 sm:p-6 min-h-full">
+    <div class="space-y-6 fade-in">
+      <div class="flex flex-wrap items-center justify-between gap-3">
+        <h2 class="text-lg font-semibold dash-dark-text flex items-center gap-2">
+          <i data-lucide="calculator" class="w-5 h-5 text-primary-400"></i>ต้นทุน-รายได้-กำไร
+        </h2>
+        <div class="flex flex-wrap items-center gap-2">
+          <select id="cost-d-month" onchange="_costDashState.month=parseInt(this.value);loadCostDashData()" class="dash-dark-input rounded-xl px-3 py-1.5 text-xs">${monthOpts}</select>
+          <select id="cost-d-year" onchange="_costDashState.year=parseInt(this.value);loadCostDashData()" class="dash-dark-input rounded-xl px-3 py-1.5 text-xs">${yearOpts}</select>
+        </div>
+      </div>
+      <div class="flex flex-wrap gap-2">${plantTabs}</div>
+      <div id="cost-d-body">${skeletonBlockDark('h-96')}</div>
+    </div>
+    </div>`;
+  refreshIcons();
+  loadCostDashData();
+}
+
+async function loadCostDashData() {
+  const bodyEl = document.getElementById('cost-d-body');
+  if (!bodyEl) return;
+  const { plantKey, year, month } = _costDashState;
+  const cfg = COST_MODULE_PLANTS[plantKey];
+  // อัปเดตสี tab โรงงานที่เลือกอยู่ (ไม่ render หน้าทั้งหมดซ้ำ กัน infinite loop กับ onclick ที่เรียกฟังก์ชันนี้)
+  qsa('.cost-d-plant-tab').forEach(btn => {
+    const isActive = btn.dataset.plantKey === plantKey;
+    const c = COST_MODULE_PLANTS[btn.dataset.plantKey];
+    btn.className = `cost-d-plant-tab px-4 py-2 rounded-xl text-sm font-semibold transition ${isActive ? 'text-white' : 'dash-dark-text-muted'}`;
+    btn.style.background = isActive ? c.color : 'rgba(255,255,255,.05)';
+  });
+  try {
+    const { data: mRows } = await db.from('production_cost_month').select('*')
+      .eq('plant_key', plantKey).eq('cost_year', year).eq('cost_month', month).limit(1);
+    const monthRow = (mRows && mRows[0]) || null;
+    if (!monthRow) {
+      bodyEl.innerHTML = `<div class="rounded-2xl p-8 text-center text-sm dash-dark-text-muted" style="background:rgba(15,23,42,.6);border:1px solid rgba(255,255,255,.08)">
+        ยังไม่มีข้อมูลต้นทุนเดือน ${monthNameTH(month)} ${year+543} ของ ${cfg.label} — ไปกรอกได้ที่เมนู "จัดการข้อมูล → ต้นทุน-กำไร"
+      </div>`;
+      return;
+    }
+    const [{ data: items }, { data: products }] = await Promise.all([
+      db.from('production_cost_items').select('*').eq('cost_month_id', monthRow.id).order('sort_order'),
+      db.from('production_cost_products').select('*').eq('cost_month_id', monthRow.id).order('sort_order'),
+    ]);
+    const groups = cfg.groups.map(g => ({
+      name: g.name, allocationMode: g.allocationMode,
+      items: (items||[]).filter(it=>it.group_name===g.name).map(it=>({ item_name: it.item_name, amount_baht: Number(it.amount_baht)||0 })),
+    }));
+    const prodInput = (products||[]).map(p => ({ stone_type: p.stone_type, price_per_ton: p.price_per_ton, qty_sold_ton: Number(p.qty_sold_ton)||0, qty_produced_ton: Number(p.qty_produced_ton)||0 }));
+    const derived = calcCostMonthDerived(groups, prodInput);
+
+    const card = (label, value, color) => `<div class="rounded-2xl p-4" style="background:rgba(15,23,42,.6);border:1px solid rgba(255,255,255,.08)">
+      <div class="text-xs dash-dark-text-muted mb-1">${label}</div>
+      <div class="text-xl font-bold" style="color:${color||'#f1f5f9'}">${fmtNum(value,0)}</div>
+    </div>`;
+
+    const groupTableHtml = derived.groupTotals.map(g => `<div class="rounded-2xl p-4" style="background:rgba(15,23,42,.6);border:1px solid rgba(255,255,255,.08)">
+      <div class="text-sm font-semibold dash-dark-text mb-2">${escapeHtml(g.name)} <span class="text-xs dash-dark-text-muted font-normal">(${fmtNum(g.total,0)} บาท)</span></div>
+      <table class="w-full text-xs">${g.items.map(it => `<tr class="border-b border-secondary-700">
+        <td class="py-1 dash-dark-text-muted">${escapeHtml(it.item_name)}</td>
+        <td class="py-1 text-right dash-dark-text">${fmtNum(it.amount_baht,0)}</td>
+        <td class="py-1 text-right dash-dark-text-muted" style="width:50px">${fmtNum(it.pctOfGroup,1)}%</td>
+      </tr>`).join('')}</table>
+    </div>`).join('');
+
+    const productTableHtml = `<div class="rounded-2xl p-4 overflow-x-auto" style="background:rgba(15,23,42,.6);border:1px solid rgba(255,255,255,.08)">
+      <div class="text-sm font-semibold dash-dark-text mb-3">รายละเอียดต่อผลิตภัณฑ์</div>
+      <table class="w-full text-xs border-collapse">
+        <thead><tr class="border-b border-secondary-600">
+          <th class="px-2 py-1.5 text-left dash-dark-text-muted">สินค้า</th>
+          <th class="px-2 py-1.5 text-right dash-dark-text-muted">ราคา</th>
+          <th class="px-2 py-1.5 text-right dash-dark-text-muted">ขายจริง(ตัน)</th>
+          <th class="px-2 py-1.5 text-right dash-dark-text-muted">ผลิต(ตัน)</th>
+          <th class="px-2 py-1.5 text-right dash-dark-text-muted">ต้นทุนผลิตภัณฑ์(บาท/ตัน)</th>
+        </tr></thead>
+        <tbody>${derived.perProduct.map(p => `<tr class="border-b border-secondary-800">
+          <td class="px-2 py-1.5 dash-dark-text">${escapeHtml(p.stone_type)}</td>
+          <td class="px-2 py-1.5 text-right dash-dark-text-muted">${p.price>0?fmtNum(p.price,0):'-'}</td>
+          <td class="px-2 py-1.5 text-right dash-dark-text">${fmtNum(p.qtySold,1)}</td>
+          <td class="px-2 py-1.5 text-right dash-dark-text">${fmtNum(p.qtyProduced,1)}</td>
+          <td class="px-2 py-1.5 text-right dash-dark-text font-semibold">${p.qtyProduced>0?fmtNum(p.productCostPerTon,2):'-'}</td>
+        </tr>`).join('')}</tbody>
+      </table>
+    </div>`;
+
+    bodyEl.innerHTML = `<div class="space-y-4">
+      <div class="grid grid-cols-2 lg:grid-cols-5 gap-3">
+        ${card('ค่าใช้จ่ายรวม', derived.totalCost)}
+        ${card('รายได้ขายจริง', derived.revenueSold)}
+        ${card('กำไร(ขาดทุน) ขายจริง', derived.profitSold, derived.profitSold>=0?'#4ade80':'#f87171')}
+        ${card('รายได้ฐานผลิต', derived.revenueProduced)}
+        ${card('กำไร(ขาดทุน) ฐานผลิต', derived.profitProduced, derived.profitProduced>=0?'#4ade80':'#f87171')}
+      </div>
+      <div class="grid grid-cols-1 lg:grid-cols-2 gap-4">${groupTableHtml}</div>
+      ${productTableHtml}
+    </div>`;
+  } catch(err) {
+    bodyEl.innerHTML = `<div class="text-red-400 text-sm p-4">โหลดข้อมูลไม่สำเร็จ: ${err.message}</div>`;
+  }
 }
 
 // =====================================================================
