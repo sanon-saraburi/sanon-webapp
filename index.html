@@ -5799,21 +5799,27 @@ const COST_MODULE_PLANTS = {
 // ตรวจสอบสูตรนี้แล้วด้วย Node.js เทียบกับตัวเลขจริงจากไฟล์ Excel ต้นฉบับทั้ง 5 ไฟล์ (CDE, Propel, Mobile Plant
 // ทั้งฐานขายจริงและฐานผลิต) ตรงกันทุกจุด (2026-12-12)
 function calcCostMonthDerived(groups, products) {
+  const totalQtyProduced = products.reduce((s,p) => s + (Number(p.qty_produced_ton)||0), 0);
+  const totalQtySold     = products.reduce((s,p) => s + (Number(p.qty_sold_ton)||0), 0);
+  const revenueProduced  = products.reduce((s,p) => s + (Number(p.qty_produced_ton)||0) * (Number(p.price_per_ton)||0), 0);
+  const revenueSold      = products.reduce((s,p) => s + (Number(p.qty_sold_ton)||0) * (Number(p.price_per_ton)||0), 0);
+
   const groupTotals = groups.map(g => {
     const total = g.items.reduce((s,it) => s + (Number(it.amount_baht)||0), 0);
     return {
       name: g.name,
       allocationMode: g.allocationMode,
       total,
+      // ต้นทุนเฉลี่ยของกลุ่มนี้ต่อตันผลิต (หารเฉลี่ยตรงๆ ไม่ได้ถ่วงน้ำหนักตามสัดส่วนรายได้ — ใช้ดูภาพรวมเทียบราคาขาย
+      // เหมือนแถว "รวม" ในไฟล์ Excel ต้นฉบับ ส่วนต้นทุนต่อตันแยกรายผลิตภัณฑ์จริงอยู่ที่ perProduct ด้านล่าง)
+      perTon: totalQtyProduced > 0 ? total / totalQtyProduced : 0,
       items: g.items.map(it => ({ ...it, amount_baht: Number(it.amount_baht)||0, pctOfGroup: total > 0 ? (Number(it.amount_baht)||0) / total * 100 : 0 })),
     };
   });
   const totalCost = groupTotals.reduce((s,g) => s + g.total, 0);
-
-  const totalQtyProduced = products.reduce((s,p) => s + (Number(p.qty_produced_ton)||0), 0);
-  const totalQtySold     = products.reduce((s,p) => s + (Number(p.qty_sold_ton)||0), 0);
-  const revenueProduced  = products.reduce((s,p) => s + (Number(p.qty_produced_ton)||0) * (Number(p.price_per_ton)||0), 0);
-  const revenueSold      = products.reduce((s,p) => s + (Number(p.qty_sold_ton)||0) * (Number(p.price_per_ton)||0), 0);
+  // ต้นทุนรวมเฉลี่ยทุกกลุ่มต่อตันผลิต (บาท/ตัน) — ตัวเลขสำคัญสำหรับเทียบกับราคาขาย เหมือนแถว
+  // "รวมต้นทุน งานตักขน+งานล้างหิน/งานโม่หิน" ท้ายไฟล์ Excel ต้นฉบับ
+  const costPerTonProduced = totalQtyProduced > 0 ? totalCost / totalQtyProduced : 0;
 
   const flatGroupsTotal = groupTotals.filter(g=>g.allocationMode==='flat_per_ton').reduce((s,g)=>s+g.total,0);
   const flatPerTon = totalQtyProduced > 0 ? flatGroupsTotal / totalQtyProduced : 0;
@@ -5839,7 +5845,7 @@ function calcCostMonthDerived(groups, products) {
 
   return {
     groupTotals, totalCost, totalQtyProduced, totalQtySold,
-    revenueProduced, revenueSold, flatPerTon, shareGroupsTotal,
+    revenueProduced, revenueSold, flatPerTon, shareGroupsTotal, costPerTonProduced,
     perProduct, profitSold: revenueSold - totalCost, profitProduced: revenueProduced - totalCost,
   };
 }
@@ -12064,8 +12070,10 @@ function renderCostEditorPage() {
   const container = document.getElementById('page-content');
   const st = _costEditorState;
   const cfg = COST_MODULE_PLANTS[st.plantKey];
+  const totalQtyProducedForDisplay = st.products.reduce((s,p) => s + (Number(p.qty_produced_ton)||0), 0);
   const groupsHtml = st.groups.map((g, gi) => {
     const groupTotal = g.items.reduce((s,it) => s + (Number(it.amount_baht)||0), 0);
+    const groupPerTon = totalQtyProducedForDisplay > 0 ? groupTotal / totalQtyProducedForDisplay : 0;
     return `
     <div class="bg-white rounded-2xl shadow-sm border border-secondary-100 p-4">
       <div class="flex items-center justify-between mb-3">
@@ -12088,7 +12096,10 @@ function renderCostEditorPage() {
       </div>
       <div class="mt-3 pt-2 border-t border-secondary-100 flex items-center justify-between text-xs">
         <span class="text-secondary-400">รวม</span>
-        <span data-cost-group-total="${gi}" class="font-semibold text-secondary-700">${fmtNum(groupTotal,0)} บาท</span>
+        <span>
+          <span data-cost-group-total="${gi}" class="font-semibold text-secondary-700">${fmtNum(groupTotal,0)} บาท</span>
+          <span data-cost-group-perton="${gi}" class="text-primary-600 font-semibold ml-1">(${fmtNum(groupPerTon,2)} บาท/ตัน)</span>
+        </span>
       </div>
     </div>`;
   }).join('');
@@ -12175,10 +12186,12 @@ function costEditorUpdate() {
   const st = _costEditorState;
   const derived = calcCostMonthDerived(st.groups, st.products.map(p => ({ price_per_ton: p.price_per_ton, qty_sold_ton: p.qty_sold_ton, qty_produced_ton: p.qty_produced_ton, stone_type: p.label })));
 
-  // อัปเดต "สัดส่วนต้นทุน (%)" ต่อรายการ และยอดรวมต่อกลุ่ม แบบสด (ไม่ re-render ทั้งหน้า กันเคอร์เซอร์หลุด)
+  // อัปเดต "สัดส่วนต้นทุน (%)" ต่อรายการ, ยอดรวม และต้นทุนเฉลี่ยต่อตันของแต่ละกลุ่ม แบบสด (ไม่ re-render ทั้งหน้า กันเคอร์เซอร์หลุด)
   derived.groupTotals.forEach((g, gi) => {
     const totalEl = qs(`[data-cost-group-total="${gi}"]`);
     if (totalEl) totalEl.textContent = `${fmtNum(g.total,0)} บาท`;
+    const perTonEl = qs(`[data-cost-group-perton="${gi}"]`);
+    if (perTonEl) perTonEl.textContent = `(${fmtNum(g.perTon,2)} บาท/ตัน)`;
     g.items.forEach((it, ii) => {
       const pctEl = qs(`[data-cost-item-pct="${gi}:${ii}"]`);
       if (pctEl) pctEl.textContent = `${fmtNum(it.pctOfGroup,1)}%`;
@@ -12187,12 +12200,13 @@ function costEditorUpdate() {
 
   const summaryEl = document.getElementById('cost-editor-summary');
   if (summaryEl) {
-    const card = (label, value, color) => `<div class="bg-white rounded-2xl shadow-sm border border-secondary-100 p-4">
+    const card = (label, value, color, decimals) => `<div class="bg-white rounded-2xl shadow-sm border border-secondary-100 p-4">
       <div class="text-xs text-secondary-400 mb-1">${label}</div>
-      <div class="text-xl font-bold" style="color:${color||'#1e293b'}">${fmtNum(value,0)}</div>
+      <div class="text-xl font-bold" style="color:${color||'#1e293b'}">${fmtNum(value,decimals??0)}</div>
     </div>`;
-    summaryEl.innerHTML = `<div class="grid grid-cols-2 lg:grid-cols-5 gap-3">
+    summaryEl.innerHTML = `<div class="grid grid-cols-2 lg:grid-cols-6 gap-3">
       ${card('ค่าใช้จ่ายรวม', derived.totalCost)}
+      ${card('ต้นทุนรวม (บาท/ตัน)', derived.costPerTonProduced, '#7c3aed', 2)}
       ${card('รายได้ขายจริง', derived.revenueSold)}
       ${card('กำไร(ขาดทุน) ขายจริง', derived.profitSold, derived.profitSold>=0?'#16a34a':'#dc2626')}
       ${card('รายได้ฐานผลิต', derived.revenueProduced)}
@@ -12377,13 +12391,13 @@ async function loadCostDashData() {
     const prodInput = (products||[]).map(p => ({ stone_type: p.stone_type, price_per_ton: p.price_per_ton, qty_sold_ton: Number(p.qty_sold_ton)||0, qty_produced_ton: Number(p.qty_produced_ton)||0 }));
     const derived = calcCostMonthDerived(groups, prodInput);
 
-    const card = (label, value, color) => `<div class="rounded-2xl p-4" style="background:rgba(15,23,42,.6);border:1px solid rgba(255,255,255,.08)">
+    const card = (label, value, color, decimals) => `<div class="rounded-2xl p-4" style="background:rgba(15,23,42,.6);border:1px solid rgba(255,255,255,.08)">
       <div class="text-xs dash-dark-text-muted mb-1">${label}</div>
-      <div class="text-xl font-bold" style="color:${color||'#f1f5f9'}">${fmtNum(value,0)}</div>
+      <div class="text-xl font-bold" style="color:${color||'#f1f5f9'}">${fmtNum(value,decimals??0)}</div>
     </div>`;
 
     const groupTableHtml = derived.groupTotals.map(g => `<div class="rounded-2xl p-4" style="background:rgba(15,23,42,.6);border:1px solid rgba(255,255,255,.08)">
-      <div class="text-sm font-semibold dash-dark-text mb-2">${escapeHtml(g.name)} <span class="text-xs dash-dark-text-muted font-normal">(${fmtNum(g.total,0)} บาท)</span></div>
+      <div class="text-sm font-semibold dash-dark-text mb-2">${escapeHtml(g.name)} <span class="text-xs dash-dark-text-muted font-normal">(${fmtNum(g.total,0)} บาท · ${fmtNum(g.perTon,2)} บาท/ตัน)</span></div>
       <table class="w-full text-xs">${g.items.map(it => `<tr class="border-b border-secondary-700">
         <td class="py-1 dash-dark-text-muted">${escapeHtml(it.item_name)}</td>
         <td class="py-1 text-right dash-dark-text">${fmtNum(it.amount_baht,0)}</td>
@@ -12399,6 +12413,8 @@ async function loadCostDashData() {
           <th class="px-2 py-1.5 text-right dash-dark-text-muted">ราคา</th>
           <th class="px-2 py-1.5 text-right dash-dark-text-muted">ขายจริง(ตัน)</th>
           <th class="px-2 py-1.5 text-right dash-dark-text-muted">ผลิต(ตัน)</th>
+          <th class="px-2 py-1.5 text-right dash-dark-text-muted">ต้นทุนวัตถุดิบ(บาท/ตัน)</th>
+          <th class="px-2 py-1.5 text-right dash-dark-text-muted">ต้นทุนเครื่องจักร(บาท/ตัน)</th>
           <th class="px-2 py-1.5 text-right dash-dark-text-muted">ต้นทุนผลิตภัณฑ์(บาท/ตัน)</th>
         </tr></thead>
         <tbody>${derived.perProduct.map(p => `<tr class="border-b border-secondary-800">
@@ -12406,14 +12422,17 @@ async function loadCostDashData() {
           <td class="px-2 py-1.5 text-right dash-dark-text-muted">${p.price>0?fmtNum(p.price,0):'-'}</td>
           <td class="px-2 py-1.5 text-right dash-dark-text">${fmtNum(p.qtySold,1)}</td>
           <td class="px-2 py-1.5 text-right dash-dark-text">${fmtNum(p.qtyProduced,1)}</td>
+          <td class="px-2 py-1.5 text-right dash-dark-text-muted">${p.qtyProduced>0?fmtNum(p.flatPerTon,2):'-'}</td>
+          <td class="px-2 py-1.5 text-right dash-dark-text-muted">${p.qtyProduced>0?fmtNum(p.machineCostPerTon,2):'-'}</td>
           <td class="px-2 py-1.5 text-right dash-dark-text font-semibold">${p.qtyProduced>0?fmtNum(p.productCostPerTon,2):'-'}</td>
         </tr>`).join('')}</tbody>
       </table>
     </div>`;
 
     bodyEl.innerHTML = `<div class="space-y-4">
-      <div class="grid grid-cols-2 lg:grid-cols-5 gap-3">
+      <div class="grid grid-cols-2 lg:grid-cols-6 gap-3">
         ${card('ค่าใช้จ่ายรวม', derived.totalCost)}
+        ${card('ต้นทุนรวม (บาท/ตัน)', derived.costPerTonProduced, '#c4b5fd', 2)}
         ${card('รายได้ขายจริง', derived.revenueSold)}
         ${card('กำไร(ขาดทุน) ขายจริง', derived.profitSold, derived.profitSold>=0?'#4ade80':'#f87171')}
         ${card('รายได้ฐานผลิต', derived.revenueProduced)}
