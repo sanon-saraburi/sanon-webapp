@@ -11944,6 +11944,60 @@ async function fetchCostAutoQty(plantKey, year, month) {
   return { prodQtyByKey, salesQtyByType };
 }
 
+// ดึง "ค่าไฟฟ้า" อัตโนมัติจากตาราง electricity_costs (เมนู "ค่าไฟฟ้า" ที่มีอยู่แล้ว) และ "ค่าสารพอลิเมอร์"
+// อัตโนมัติจากระบบคลังวัสดุ (inventory_items ประเภทที่มีคำว่า "สาร" + inventory_transactions ที่เบิกใช้ — ตรรกะ
+// เดียวกับหน้า "รายงานการใช้สารตกตะกอน" ใน inventory.html) ของเดือน/ปีที่ระบุ — ค่าสารพอลิเมอร์รองรับเฉพาะ CDE/Propel
+// (โรงงานที่มีงานล้างหิน) เพราะระบบคลังวัสดุผูก mapping โรงงานไว้แค่ 2 โรงนี้ ส่วน Mobile Plant ไม่มีรายการนี้อยู่แล้ว
+async function fetchCostAutoCostItems(plantKey, year, month) {
+  const cfg = COST_MODULE_PLANTS[plantKey];
+  const dateFrom = `${year}-${pad2(month)}-01`;
+  const lastDay = new Date(year, month, 0).getDate();
+  const dateTo = `${year}-${pad2(month)}-${pad2(lastDay)}`;
+  let electricityBaht = 0, polymerCost = 0;
+  try {
+    const elecFac = elecFactoryKey(cfg.factoryDbName);
+    const { data: elecRows } = await db.from('electricity_costs').select('baht')
+      .eq('factory', elecFac).eq('year', year).eq('month', month);
+    electricityBaht = (elecRows||[]).reduce((s,r) => s + (Number(r.baht)||0), 0);
+  } catch(err) {
+    console.warn('fetchCostAutoCostItems (ค่าไฟฟ้า) error:', err);
+  }
+  if (cfg.factoryDbName === 'CDE' || cfg.factoryDbName === 'Propel') {
+    try {
+      const { data: chemItems } = await db.from('inventory_items').select('id,location,unit_price').ilike('category', '%สาร%');
+      const matchItems = (chemItems||[]).filter(ci => {
+        const loc = (ci.location||'').trim();
+        const fac = loc.includes('CDE') ? 'CDE' : loc.includes('Propel') ? 'Propel' : loc;
+        return fac === cfg.factoryDbName;
+      });
+      if (matchItems.length) {
+        const itemPriceMap = {};
+        matchItems.forEach(ci => { itemPriceMap[ci.id] = Number(ci.unit_price)||0; });
+        const { data: wdRows } = await db.from('inventory_transactions').select('item_id,quantity,unit_cost,unit_price')
+          .in('item_id', matchItems.map(ci=>ci.id)).eq('transaction_type','withdraw').eq('status','approved')
+          .gte('created_at', dateFrom+'T00:00:00').lte('created_at', dateTo+'T23:59:59');
+        (wdRows||[]).forEach(r => {
+          const qty = Number(r.quantity)||0;
+          const price = Number(r.unit_cost) || Number(r.unit_price) || itemPriceMap[r.item_id] || 0;
+          polymerCost += qty * price;
+        });
+      }
+    } catch(err) {
+      console.warn('fetchCostAutoCostItems (ค่าสารพอลิเมอร์) error:', err);
+    }
+  }
+  return { electricityBaht, polymerCost };
+}
+
+// เขียนค่า "ค่าไฟฟ้า"/"ค่าสารพอลิเมอร์" ที่ดึงอัตโนมัติได้ ลงในรายการต้นทุน (groups) ที่ตรงชื่อ — ทับเฉพาะ
+// รายการที่ชื่อ 'ค่าไฟฟ้า' และ 'ค่าสารพอลิเมอร์' เท่านั้น รายการอื่นที่กรอกเองไม่ถูกแตะต้อง
+function applyAutoCostItems(groups, { electricityBaht, polymerCost }) {
+  groups.forEach(g => g.items.forEach(it => {
+    if (it.item_name === 'ค่าไฟฟ้า') it.amount_baht = electricityBaht;
+    if (it.item_name === 'ค่าสารพอลิเมอร์') it.amount_baht = polymerCost;
+  }));
+}
+
 let _costEditorState = null; // { plantKey, year, month, monthId, status, groups:[{name,allocationMode,items:[{item_name,amount_baht}]}], products:[{label,price_per_ton,qty_sold_ton,qty_produced_ton,prodKey,saleStoneType}] }
 
 async function openCostMonthEditor(plantKey, year, month) {
@@ -11978,6 +12032,12 @@ async function openCostMonthEditor(plantKey, year, month) {
     }));
   } else {
     groups = cfg.groups.map(g => ({ name: g.name, allocationMode: g.allocationMode, items: g.items.map(name => ({ item_name: name, amount_baht: 0 })) }));
+    try {
+      const autoCostItems = await fetchCostAutoCostItems(plantKey, year, month);
+      applyAutoCostItems(groups, autoCostItems);
+    } catch(err) {
+      console.warn('auto-fill ค่าไฟฟ้า/ค่าสารพอลิเมอร์ error:', err);
+    }
   }
 
   let productRows;
@@ -12004,7 +12064,9 @@ function renderCostEditorPage() {
   const container = document.getElementById('page-content');
   const st = _costEditorState;
   const cfg = COST_MODULE_PLANTS[st.plantKey];
-  const groupsHtml = st.groups.map((g, gi) => `
+  const groupsHtml = st.groups.map((g, gi) => {
+    const groupTotal = g.items.reduce((s,it) => s + (Number(it.amount_baht)||0), 0);
+    return `
     <div class="bg-white rounded-2xl shadow-sm border border-secondary-100 p-4">
       <div class="flex items-center justify-between mb-3">
         <h3 class="text-sm font-semibold text-secondary-800">${escapeHtml(g.name)}
@@ -12014,13 +12076,22 @@ function renderCostEditorPage() {
           <i data-lucide="plus" class="w-3 h-3"></i>เพิ่มรายการ</button>
       </div>
       <div class="space-y-2">
-        ${g.items.map((it, ii) => `<div class="flex items-center gap-2">
+        ${g.items.map((it, ii) => {
+          const pct = groupTotal > 0 ? (Number(it.amount_baht)||0) / groupTotal * 100 : 0;
+          return `<div class="flex items-center gap-2">
           <input value="${escapeHtml(it.item_name)}" oninput="costEditorUpdate()" data-cost-item-name="${gi}:${ii}" class="flex-1 border border-secondary-200 rounded-xl px-3 py-1.5 text-xs" />
           <input type="number" step="any" value="${it.amount_baht||''}" oninput="costEditorUpdate()" data-cost-item-amount="${gi}:${ii}" placeholder="บาท" class="w-32 border border-secondary-200 rounded-xl px-3 py-1.5 text-xs text-right" />
+          <span data-cost-item-pct="${gi}:${ii}" class="w-14 text-right text-xs text-secondary-400 flex-shrink-0">${fmtNum(pct,1)}%</span>
           <button onclick="costEditorRemoveItem(${gi},${ii})" class="text-red-400 hover:text-red-600"><i data-lucide="trash-2" class="w-3.5 h-3.5"></i></button>
-        </div>`).join('')}
+        </div>`;
+        }).join('')}
       </div>
-    </div>`).join('');
+      <div class="mt-3 pt-2 border-t border-secondary-100 flex items-center justify-between text-xs">
+        <span class="text-secondary-400">รวม</span>
+        <span data-cost-group-total="${gi}" class="font-semibold text-secondary-700">${fmtNum(groupTotal,0)} บาท</span>
+      </div>
+    </div>`;
+  }).join('');
 
   const productsHtml = st.products.map((p, pi) => `<tr>
     <td class="px-2 py-1.5"><input value="${escapeHtml(p.label)}" oninput="costEditorUpdate()" data-cost-prod-label="${pi}" class="w-full border border-secondary-200 rounded-lg px-2 py-1 text-xs" /></td>
@@ -12051,12 +12122,12 @@ function renderCostEditorPage() {
           <h3 class="text-sm font-semibold text-secondary-800">รายการสินค้า (ราคา/ปริมาณ)</h3>
           <div class="flex gap-2">
             <button onclick="costEditorAutoFill()" class="text-xs px-2 py-1 rounded-lg border border-primary-200 text-primary-600 hover:bg-primary-50 flex items-center gap-1">
-              <i data-lucide="refresh-cw" class="w-3 h-3"></i>ดึงยอดขาย/ยอดผลิตอัตโนมัติ</button>
+              <i data-lucide="refresh-cw" class="w-3 h-3"></i>ดึงข้อมูลอัตโนมัติ (ยอดขาย/ยอดผลิต/ค่าไฟฟ้า/ค่าสารพอลิเมอร์)</button>
             <button onclick="costEditorAddProduct()" class="text-xs px-2 py-1 rounded-lg border border-secondary-200 text-secondary-500 hover:bg-secondary-100 flex items-center gap-1">
               <i data-lucide="plus" class="w-3 h-3"></i>เพิ่มสินค้า</button>
           </div>
         </div>
-        <p class="text-xs text-secondary-400 mb-2">ยอดขายจริง/ปริมาณผลิต ที่ดึงอัตโนมัติมาแล้ว แก้ไขเป็นตัวเลขเองได้ตามจริงเสมอ</p>
+        <p class="text-xs text-secondary-400 mb-2">ยอดขายจริง/ปริมาณผลิต/ค่าไฟฟ้า/ค่าสารพอลิเมอร์ ที่ดึงอัตโนมัติมาแล้ว (ปุ่มด้านบนรีเฟรชได้ทุกเมื่อ) แก้ไขเป็นตัวเลขเองได้ตามจริงเสมอ</p>
         <div class="overflow-x-auto">
           <table class="w-full text-xs border-collapse">
             <thead class="bg-secondary-50">
@@ -12103,6 +12174,16 @@ function costEditorUpdate() {
   costEditorReadDom();
   const st = _costEditorState;
   const derived = calcCostMonthDerived(st.groups, st.products.map(p => ({ price_per_ton: p.price_per_ton, qty_sold_ton: p.qty_sold_ton, qty_produced_ton: p.qty_produced_ton, stone_type: p.label })));
+
+  // อัปเดต "สัดส่วนต้นทุน (%)" ต่อรายการ และยอดรวมต่อกลุ่ม แบบสด (ไม่ re-render ทั้งหน้า กันเคอร์เซอร์หลุด)
+  derived.groupTotals.forEach((g, gi) => {
+    const totalEl = qs(`[data-cost-group-total="${gi}"]`);
+    if (totalEl) totalEl.textContent = `${fmtNum(g.total,0)} บาท`;
+    g.items.forEach((it, ii) => {
+      const pctEl = qs(`[data-cost-item-pct="${gi}:${ii}"]`);
+      if (pctEl) pctEl.textContent = `${fmtNum(it.pctOfGroup,1)}%`;
+    });
+  });
 
   const summaryEl = document.getElementById('cost-editor-summary');
   if (summaryEl) {
@@ -12169,12 +12250,16 @@ function costEditorRemoveProduct(pi) {
 async function costEditorAutoFill() {
   costEditorReadDom();
   const st = _costEditorState;
-  const { prodQtyByKey, salesQtyByType } = await fetchCostAutoQty(st.plantKey, st.year, st.month);
+  const [{ prodQtyByKey, salesQtyByType }, autoCostItems] = await Promise.all([
+    fetchCostAutoQty(st.plantKey, st.year, st.month),
+    fetchCostAutoCostItems(st.plantKey, st.year, st.month),
+  ]);
   st.products.forEach(p => {
     if (p.prodKey) p.qty_produced_ton = prodQtyByKey[p.prodKey] || 0;
     if (p.saleStoneType) p.qty_sold_ton = salesQtyByType[p.saleStoneType] || 0;
   });
-  showToast('ดึงยอดขาย/ยอดผลิตอัตโนมัติแล้ว (เฉพาะรายการที่ผูก mapping ไว้)', 'success');
+  applyAutoCostItems(st.groups, autoCostItems);
+  showToast('ดึงยอดขาย/ยอดผลิต/ค่าไฟฟ้า/ค่าสารพอลิเมอร์อัตโนมัติแล้ว (เฉพาะรายการที่ผูก mapping ไว้)', 'success');
   renderCostEditorPage();
 }
 
