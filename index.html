@@ -5771,8 +5771,10 @@ const COST_MODULE_PLANTS = {
       { label: 'หิน 3/4"ล้าง ORU', defaultPrice: 230 },
       { label: 'หิน 3/4"ล้างหินคลุก', defaultPrice: 230, prodKey: 'stone_3_4_ton', saleStoneType: 'หิน 3/4' },
       { label: 'หินเกล็ด', defaultPrice: 135, prodKey: 'stone_screening_3_8_ton', saleStoneType: 'หิน 3/8' },
-      { label: 'M-Sand', defaultPrice: 100, prodKey: 'msand_ton', saleStoneType: 'M-sand' },
-      { label: 'P-Sand', defaultPrice: 100 },
+      // ยืนยันแล้ว (2026-12-18): M-Sand/P-Sand ของ Propel คือสินค้าเดียวกัน — DB มีคอลัมน์เดียว (msand_ton)
+      // ใช้ชื่อ "P-Sand" ตามที่ไฟล์ Excel ต้นทุน/รายได้บันทึกไว้จริง (ค่า auto-pull ดึงจาก Propel เป็นหลัก
+      // ผู้ใช้ปรับแก้เองได้ผ่านช่อง "ปรับยอด (+/-)" หากไม่มั่นใจตัวเลข)
+      { label: 'P-Sand', defaultPrice: 100, prodKey: 'msand_ton', saleStoneType: 'M-sand' },
       { label: 'silk ตะกอน', defaultPrice: 30, prodKey: 'silk_sediment_ton' },
     ],
   },
@@ -12004,7 +12006,8 @@ function applyAutoCostItems(groups, { electricityBaht, polymerCost }) {
   }));
 }
 
-let _costEditorState = null; // { plantKey, year, month, monthId, status, groups:[{name,allocationMode,items:[{item_name,amount_baht}]}], products:[{label,price_per_ton,qty_sold_ton,qty_produced_ton,prodKey,saleStoneType}] }
+let _costEditorState = null; // { plantKey, year, month, monthId, status, groups:[{name,allocationMode,items:[{item_name,amount_baht}]}], products:[{label,price_per_ton,qty_sold_ton,qty_produced_auto_ton,qty_produced_adjust_ton,qty_produced_ton,prodKey,saleStoneType}] }
+// หมายเหตุ qty_produced_ton = qty_produced_auto_ton (ดึงอัตโนมัติจาก production_*) + qty_produced_adjust_ton (ปรับเอง นอกระบบ) — ดู PRODUCTION.md 2026-12-18
 
 async function openCostMonthEditor(plantKey, year, month) {
   const container = document.getElementById('page-content');
@@ -12048,18 +12051,28 @@ async function openCostMonthEditor(plantKey, year, month) {
 
   let productRows;
   if (products.length) {
-    productRows = products.map(p => ({
-      label: p.stone_type, price_per_ton: p.price_per_ton, qty_sold_ton: Number(p.qty_sold_ton)||0, qty_produced_ton: Number(p.qty_produced_ton)||0,
-      prodKey: p.source_product_key || null, saleStoneType: p.source_stone_type || null,
-    }));
+    // หมายเหตุ: ถ้าแถวเก่ายังไม่เคยมี qty_produced_auto_ton (บันทึกก่อน migration 2026-12-18)
+    // ให้ถือว่ายอดเดิมทั้งหมดเป็น "ยอดจากระบบ" และยอดปรับเองเริ่มที่ 0 — ไม่เสียข้อมูลเดิม
+    productRows = products.map(p => {
+      const auto = Number(p.qty_produced_auto_ton ?? p.qty_produced_ton) || 0;
+      const adjust = Number(p.qty_produced_adjust_ton) || 0;
+      return {
+        label: p.stone_type, price_per_ton: p.price_per_ton, qty_sold_ton: Number(p.qty_sold_ton)||0,
+        qty_produced_auto_ton: auto, qty_produced_adjust_ton: adjust, qty_produced_ton: auto + adjust,
+        prodKey: p.source_product_key || null, saleStoneType: p.source_stone_type || null,
+      };
+    });
   } else {
     const { prodQtyByKey, salesQtyByType } = await fetchCostAutoQty(plantKey, year, month);
-    productRows = cfg.products.map(p => ({
-      label: p.label, price_per_ton: p.defaultPrice ?? null,
-      qty_produced_ton: p.prodKey ? (prodQtyByKey[p.prodKey]||0) : 0,
-      qty_sold_ton: p.saleStoneType ? (salesQtyByType[p.saleStoneType]||0) : 0,
-      prodKey: p.prodKey || null, saleStoneType: p.saleStoneType || null,
-    }));
+    productRows = cfg.products.map(p => {
+      const auto = p.prodKey ? (prodQtyByKey[p.prodKey]||0) : 0;
+      return {
+        label: p.label, price_per_ton: p.defaultPrice ?? null,
+        qty_produced_auto_ton: auto, qty_produced_adjust_ton: 0, qty_produced_ton: auto,
+        qty_sold_ton: p.saleStoneType ? (salesQtyByType[p.saleStoneType]||0) : 0,
+        prodKey: p.prodKey || null, saleStoneType: p.saleStoneType || null,
+      };
+    });
   }
 
   _costEditorState = { plantKey, year, month, monthId: monthRow?.id || null, groups, products: productRows };
@@ -12108,7 +12121,9 @@ function renderCostEditorPage() {
     <td class="px-2 py-1.5"><input value="${escapeHtml(p.label)}" oninput="costEditorUpdate()" data-cost-prod-label="${pi}" class="w-full border border-secondary-200 rounded-lg px-2 py-1 text-xs" /></td>
     <td class="px-2 py-1.5"><input type="number" step="any" value="${p.price_per_ton??''}" oninput="costEditorUpdate()" data-cost-prod-price="${pi}" placeholder="ราคา" class="w-20 border border-secondary-200 rounded-lg px-2 py-1 text-xs text-right" /></td>
     <td class="px-2 py-1.5"><input type="number" step="any" value="${p.qty_sold_ton||''}" oninput="costEditorUpdate()" data-cost-prod-sold="${pi}" placeholder="0" class="w-24 border border-secondary-200 rounded-lg px-2 py-1 text-xs text-right" /></td>
-    <td class="px-2 py-1.5"><input type="number" step="any" value="${p.qty_produced_ton||''}" oninput="costEditorUpdate()" data-cost-prod-produced="${pi}" placeholder="0" class="w-24 border border-secondary-200 rounded-lg px-2 py-1 text-xs text-right" /></td>
+    <td class="px-2 py-1.5 text-right text-secondary-400" data-cost-prod-auto="${pi}">${fmtNum(p.qty_produced_auto_ton||0,2)}</td>
+    <td class="px-2 py-1.5"><input type="number" step="any" value="${p.qty_produced_adjust_ton||''}" oninput="costEditorUpdate()" data-cost-prod-adjust="${pi}" placeholder="0" class="w-20 border border-secondary-200 rounded-lg px-2 py-1 text-xs text-right" /></td>
+    <td class="px-2 py-1.5 text-right font-semibold" data-cost-prod-total="${pi}">${fmtNum(p.qty_produced_ton||0,2)}</td>
     <td class="px-2 py-1.5 text-center"><button onclick="costEditorRemoveProduct(${pi})" class="text-red-400 hover:text-red-600"><i data-lucide="trash-2" class="w-3.5 h-3.5"></i></button></td>
   </tr>`).join('');
 
@@ -12138,7 +12153,7 @@ function renderCostEditorPage() {
               <i data-lucide="plus" class="w-3 h-3"></i>เพิ่มสินค้า</button>
           </div>
         </div>
-        <p class="text-xs text-secondary-400 mb-2">ยอดขายจริง/ปริมาณผลิต/ค่าไฟฟ้า/ค่าสารพอลิเมอร์ ที่ดึงอัตโนมัติมาแล้ว (ปุ่มด้านบนรีเฟรชได้ทุกเมื่อ) แก้ไขเป็นตัวเลขเองได้ตามจริงเสมอ</p>
+        <p class="text-xs text-secondary-400 mb-2">ยอดขายจริง/ปริมาณผลิต/ค่าไฟฟ้า/ค่าสารพอลิเมอร์ ที่ดึงอัตโนมัติมาแล้ว (ปุ่มด้านบนรีเฟรชได้ทุกเมื่อ โดยไม่ลบยอดที่ปรับเอง) — "ยอดผลิต-ระบบ" คือยอดดึงอัตโนมัติ (แก้ไม่ได้), "ปรับยอด" คือส่วนที่ปรับ/บวกเพิ่มนอกระบบ กรอกเองได้, "ยอดผลิตรวม" คำนวณอัตโนมัติ (ระบบ+ปรับยอด) ใช้ในการคำนวณทุกจุด</p>
         <div class="overflow-x-auto">
           <table class="w-full text-xs border-collapse">
             <thead class="bg-secondary-50">
@@ -12146,7 +12161,9 @@ function renderCostEditorPage() {
                 <th class="px-2 py-1.5 text-left text-secondary-500">สินค้า</th>
                 <th class="px-2 py-1.5 text-right text-secondary-500">ราคา (บาท/ตัน)</th>
                 <th class="px-2 py-1.5 text-right text-secondary-500">ยอดขายจริง (ตัน)</th>
-                <th class="px-2 py-1.5 text-right text-secondary-500">ปริมาณผลิต (ตัน)</th>
+                <th class="px-2 py-1.5 text-right text-secondary-500">ยอดผลิต-ระบบ (ตัน)</th>
+                <th class="px-2 py-1.5 text-right text-secondary-500">ปรับยอด (+/-)</th>
+                <th class="px-2 py-1.5 text-right text-secondary-500">ยอดผลิตรวม (ตัน)</th>
                 <th class="px-2 py-1.5"></th>
               </tr>
             </thead>
@@ -12178,7 +12195,14 @@ function costEditorReadDom() {
   qsa('[data-cost-prod-label]').forEach(inp => { const pi=Number(inp.dataset.costProdLabel); if (st.products[pi]) st.products[pi].label = inp.value; });
   qsa('[data-cost-prod-price]').forEach(inp => { const pi=Number(inp.dataset.costProdPrice); if (st.products[pi]) { const n=parseLooseNumber(inp.value); st.products[pi].price_per_ton = isNaN(n)?null:n; } });
   qsa('[data-cost-prod-sold]').forEach(inp => { const pi=Number(inp.dataset.costProdSold); if (st.products[pi]) { const n=parseLooseNumber(inp.value); st.products[pi].qty_sold_ton = isNaN(n)?0:n; } });
-  qsa('[data-cost-prod-produced]').forEach(inp => { const pi=Number(inp.dataset.costProdProduced); if (st.products[pi]) { const n=parseLooseNumber(inp.value); st.products[pi].qty_produced_ton = isNaN(n)?0:n; } });
+  qsa('[data-cost-prod-adjust]').forEach(inp => {
+    const pi=Number(inp.dataset.costProdAdjust);
+    if (st.products[pi]) {
+      const n=parseLooseNumber(inp.value);
+      st.products[pi].qty_produced_adjust_ton = isNaN(n)?0:n;
+      st.products[pi].qty_produced_ton = (Number(st.products[pi].qty_produced_auto_ton)||0) + st.products[pi].qty_produced_adjust_ton;
+    }
+  });
 }
 
 function costEditorUpdate() {
@@ -12196,6 +12220,11 @@ function costEditorUpdate() {
       const pctEl = qs(`[data-cost-item-pct="${gi}:${ii}"]`);
       if (pctEl) pctEl.textContent = `${fmtNum(it.pctOfGroup,1)}%`;
     });
+  });
+  // อัปเดต "ยอดผลิตรวม" ต่อสินค้าแบบสด (เปลี่ยนตามยอดปรับที่กรอก)
+  st.products.forEach((p, pi) => {
+    const totalEl = qs(`[data-cost-prod-total="${pi}"]`);
+    if (totalEl) totalEl.textContent = fmtNum(p.qty_produced_ton||0, 2);
   });
 
   const summaryEl = document.getElementById('cost-editor-summary');
@@ -12253,7 +12282,7 @@ function costEditorRemoveItem(gi, ii) {
 }
 function costEditorAddProduct() {
   costEditorReadDom();
-  _costEditorState.products.push({ label: '', price_per_ton: null, qty_sold_ton: 0, qty_produced_ton: 0, prodKey: null, saleStoneType: null });
+  _costEditorState.products.push({ label: '', price_per_ton: null, qty_sold_ton: 0, qty_produced_auto_ton: 0, qty_produced_adjust_ton: 0, qty_produced_ton: 0, prodKey: null, saleStoneType: null });
   renderCostEditorPage();
 }
 function costEditorRemoveProduct(pi) {
@@ -12269,11 +12298,13 @@ async function costEditorAutoFill() {
     fetchCostAutoCostItems(st.plantKey, st.year, st.month),
   ]);
   st.products.forEach(p => {
-    if (p.prodKey) p.qty_produced_ton = prodQtyByKey[p.prodKey] || 0;
+    // รีเฟรชเฉพาะ "ยอดผลิต-ระบบ" เท่านั้น ไม่แตะ "ปรับยอด" ที่กรอกเองไว้ แล้วคำนวณยอดรวมใหม่
+    if (p.prodKey) p.qty_produced_auto_ton = prodQtyByKey[p.prodKey] || 0;
+    p.qty_produced_ton = (Number(p.qty_produced_auto_ton)||0) + (Number(p.qty_produced_adjust_ton)||0);
     if (p.saleStoneType) p.qty_sold_ton = salesQtyByType[p.saleStoneType] || 0;
   });
   applyAutoCostItems(st.groups, autoCostItems);
-  showToast('ดึงยอดขาย/ยอดผลิต/ค่าไฟฟ้า/ค่าสารพอลิเมอร์อัตโนมัติแล้ว (เฉพาะรายการที่ผูก mapping ไว้)', 'success');
+  showToast('ดึงยอดขาย/ยอดผลิต-ระบบ/ค่าไฟฟ้า/ค่าสารพอลิเมอร์อัตโนมัติแล้ว (ยอดปรับเองไม่ถูกลบ)', 'success');
   renderCostEditorPage();
 }
 
@@ -12300,6 +12331,7 @@ async function saveCostMonth() {
     const prodRows = st.products.map((p, idx) => ({
       cost_month_id: monthId, stone_type: p.label, price_per_ton: p.price_per_ton,
       qty_sold_ton: p.qty_sold_ton||0, qty_produced_ton: p.qty_produced_ton||0,
+      qty_produced_auto_ton: p.qty_produced_auto_ton||0, qty_produced_adjust_ton: p.qty_produced_adjust_ton||0,
       source_stone_type: p.saleStoneType || null, source_product_key: p.prodKey || null, sort_order: idx,
     })).filter(p => p.stone_type);
 
