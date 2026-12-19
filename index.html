@@ -11878,18 +11878,18 @@ async function renderCostMonthList() {
           <tr>
             <th class="px-3 py-2 text-left text-secondary-500 text-xs">เดือน</th>
             <th class="px-3 py-2 text-right text-secondary-500 text-xs">ค่าใช้จ่ายรวม</th>
-            <th class="px-3 py-2 text-right text-secondary-500 text-xs">รายได้ขายจริง</th>
-            <th class="px-3 py-2 text-right text-secondary-500 text-xs">กำไรขายจริง</th>
-            <th class="px-3 py-2 text-right text-secondary-500 text-xs">กำไรฐานผลิต</th>
+            <th class="px-3 py-2 text-right text-blue-600 text-xs bg-blue-50">รายได้ขายจริง</th>
+            <th class="px-3 py-2 text-right text-blue-600 text-xs bg-blue-50">กำไรขายจริง</th>
+            <th class="px-3 py-2 text-right text-amber-600 text-xs bg-amber-50">กำไรฐานผลิต</th>
             <th class="px-3 py-2 text-center text-secondary-400 text-xs">จัดการ</th>
           </tr>
         </thead>
         <tbody>${rows.map(r => `<tr class="border-b border-secondary-100 hover:bg-secondary-50">
           <td class="px-3 py-2 font-medium text-secondary-700 cursor-pointer" onclick="openCostMonthEditor('${plantKey}',${year},${r.cost_month})">${monthNameTH(r.cost_month)}</td>
           <td class="px-3 py-2 text-right">${fmtNum(r.totalCost,0)}</td>
-          <td class="px-3 py-2 text-right">${fmtNum(r.revenueSold,0)}</td>
-          <td class="px-3 py-2 text-right font-semibold ${r.profitSold>=0?'text-green-600':'text-red-500'}">${fmtNum(r.profitSold,0)}</td>
-          <td class="px-3 py-2 text-right font-semibold ${r.profitProduced>=0?'text-green-600':'text-red-500'}">${fmtNum(r.profitProduced,0)}</td>
+          <td class="px-3 py-2 text-right bg-blue-50/40">${fmtNum(r.revenueSold,0)}</td>
+          <td class="px-3 py-2 text-right font-semibold bg-blue-50/40 ${r.profitSold>=0?'text-green-600':'text-red-500'}">${fmtNum(r.profitSold,0)}</td>
+          <td class="px-3 py-2 text-right font-semibold bg-amber-50/40 ${r.profitProduced>=0?'text-green-600':'text-red-500'}">${fmtNum(r.profitProduced,0)}</td>
           <td class="px-3 py-2 text-center whitespace-nowrap">
             <button onclick="openCostMonthEditor('${plantKey}',${year},${r.cost_month})" class="text-xs px-2 py-1 rounded-lg border border-secondary-200 text-secondary-500 hover:bg-secondary-100 mr-1">แก้ไข</button>
             <button onclick="deleteCostMonth('${r.id}','${plantKey}',${year},${r.cost_month})" class="text-xs px-2 py-1 rounded-lg border border-red-200 text-red-500 hover:bg-red-50">ลบ</button>
@@ -12120,10 +12120,10 @@ function renderCostEditorPage() {
   const productsHtml = st.products.map((p, pi) => `<tr>
     <td class="px-2 py-1.5"><input value="${escapeHtml(p.label)}" oninput="costEditorUpdate()" data-cost-prod-label="${pi}" class="w-full border border-secondary-200 rounded-lg px-2 py-1 text-xs" /></td>
     <td class="px-2 py-1.5"><input type="number" step="any" value="${p.price_per_ton??''}" oninput="costEditorUpdate()" data-cost-prod-price="${pi}" placeholder="ราคา" class="w-20 border border-secondary-200 rounded-lg px-2 py-1 text-xs text-right" /></td>
-    <td class="px-2 py-1.5"><input type="number" step="any" value="${p.qty_sold_ton||''}" oninput="costEditorUpdate()" data-cost-prod-sold="${pi}" placeholder="0" class="w-24 border border-secondary-200 rounded-lg px-2 py-1 text-xs text-right" /></td>
-    <td class="px-2 py-1.5 text-right text-secondary-400" data-cost-prod-auto="${pi}">${fmtNum(p.qty_produced_auto_ton||0,2)}</td>
-    <td class="px-2 py-1.5"><input type="number" step="any" value="${p.qty_produced_adjust_ton||''}" oninput="costEditorUpdate()" data-cost-prod-adjust="${pi}" placeholder="0" class="w-20 border border-secondary-200 rounded-lg px-2 py-1 text-xs text-right" /></td>
-    <td class="px-2 py-1.5 text-right font-semibold" data-cost-prod-total="${pi}">${fmtNum(p.qty_produced_ton||0,2)}</td>
+    <td class="px-2 py-1.5"><input type="number" step="any" value="${p.qty_sold_ton||''}" oninput="costEditorUpdate()" data-cost-prod-sold="${pi}" placeholder="0" class="w-24 border border-blue-200 bg-blue-50/40 rounded-lg px-2 py-1 text-xs text-right text-blue-700" /></td>
+    <td class="px-2 py-1.5 text-right text-amber-600/70 bg-amber-50/40" data-cost-prod-auto="${pi}">${fmtNum(p.qty_produced_auto_ton||0,2)}</td>
+    <td class="px-2 py-1.5 bg-amber-50/40"><input type="number" step="any" value="${p.qty_produced_adjust_ton||''}" oninput="costEditorUpdate()" data-cost-prod-adjust="${pi}" placeholder="0" class="w-20 border border-amber-200 rounded-lg px-2 py-1 text-xs text-right text-amber-700" /></td>
+    <td class="px-2 py-1.5 text-right font-semibold text-amber-800 bg-amber-50/40" data-cost-prod-total="${pi}">${fmtNum(p.qty_produced_ton||0,2)}</td>
     <td class="px-2 py-1.5 text-center"><button onclick="costEditorRemoveProduct(${pi})" class="text-red-400 hover:text-red-600"><i data-lucide="trash-2" class="w-3.5 h-3.5"></i></button></td>
   </tr>`).join('');
 
@@ -12153,17 +12153,22 @@ function renderCostEditorPage() {
               <i data-lucide="plus" class="w-3 h-3"></i>เพิ่มสินค้า</button>
           </div>
         </div>
-        <p class="text-xs text-secondary-400 mb-2">ยอดขายจริง/ปริมาณผลิต/ค่าไฟฟ้า/ค่าสารพอลิเมอร์ ที่ดึงอัตโนมัติมาแล้ว (ปุ่มด้านบนรีเฟรชได้ทุกเมื่อ โดยไม่ลบยอดที่ปรับเอง) — "ยอดผลิต-ระบบ" คือยอดดึงอัตโนมัติ (แก้ไม่ได้), "ปรับยอด" คือส่วนที่ปรับ/บวกเพิ่มนอกระบบ กรอกเองได้, "ยอดผลิตรวม" คำนวณอัตโนมัติ (ระบบ+ปรับยอด) ใช้ในการคำนวณทุกจุด</p>
+        <p class="text-xs text-secondary-400 mb-2">
+          <span class="inline-flex items-center gap-1"><span class="w-2.5 h-2.5 rounded-sm bg-blue-500 inline-block"></span>สีน้ำเงิน = ข้อมูล<b>ขายจริง</b> (ฐานขายจริง)</span>
+          &nbsp;&nbsp;
+          <span class="inline-flex items-center gap-1"><span class="w-2.5 h-2.5 rounded-sm bg-amber-500 inline-block"></span>สีเหลือง/ส้ม = ข้อมูล<b>ผลิต</b> (ฐานผลิต/ประมาณการ)</span>
+          <br/>ยอดขายจริง/ปริมาณผลิต/ค่าไฟฟ้า/ค่าสารพอลิเมอร์ ที่ดึงอัตโนมัติมาแล้ว (ปุ่มด้านบนรีเฟรชได้ทุกเมื่อ โดยไม่ลบยอดที่ปรับเอง) — "ยอดผลิต-ระบบ" คือยอดดึงอัตโนมัติ (แก้ไม่ได้), "ปรับยอด" คือส่วนที่ปรับ/บวกเพิ่มนอกระบบ กรอกเองได้, "ยอดผลิตรวม" คำนวณอัตโนมัติ (ระบบ+ปรับยอด) ใช้ในการคำนวณทุกจุด
+        </p>
         <div class="overflow-x-auto">
           <table class="w-full text-xs border-collapse">
             <thead class="bg-secondary-50">
               <tr>
                 <th class="px-2 py-1.5 text-left text-secondary-500">สินค้า</th>
                 <th class="px-2 py-1.5 text-right text-secondary-500">ราคา (บาท/ตัน)</th>
-                <th class="px-2 py-1.5 text-right text-secondary-500">ยอดขายจริง (ตัน)</th>
-                <th class="px-2 py-1.5 text-right text-secondary-500">ยอดผลิต-ระบบ (ตัน)</th>
-                <th class="px-2 py-1.5 text-right text-secondary-500">ปรับยอด (+/-)</th>
-                <th class="px-2 py-1.5 text-right text-secondary-500">ยอดผลิตรวม (ตัน)</th>
+                <th class="px-2 py-1.5 text-right text-blue-600 bg-blue-50">ยอดขายจริง (ตัน)</th>
+                <th class="px-2 py-1.5 text-right text-amber-600 bg-amber-50">ยอดผลิต-ระบบ (ตัน)</th>
+                <th class="px-2 py-1.5 text-right text-amber-600 bg-amber-50">ปรับยอด (+/-)</th>
+                <th class="px-2 py-1.5 text-right text-amber-700 bg-amber-50">ยอดผลิตรวม (ตัน)</th>
                 <th class="px-2 py-1.5"></th>
               </tr>
             </thead>
@@ -12229,17 +12234,18 @@ function costEditorUpdate() {
 
   const summaryEl = document.getElementById('cost-editor-summary');
   if (summaryEl) {
-    const card = (label, value, color, decimals) => `<div class="bg-white rounded-2xl shadow-sm border border-secondary-100 p-4">
+    const card = (label, value, color, decimals, accent) => `<div class="bg-white rounded-2xl shadow-sm border border-secondary-100 p-4" style="${accent ? `border-left:4px solid ${accent}` : ''}">
       <div class="text-xs text-secondary-400 mb-1">${label}</div>
       <div class="text-xl font-bold" style="color:${color||'#1e293b'}">${fmtNum(value,decimals??0)}</div>
     </div>`;
+    const BLUE = '#2563eb', AMBER = '#d97706';
     summaryEl.innerHTML = `<div class="grid grid-cols-2 lg:grid-cols-6 gap-3">
       ${card('ค่าใช้จ่ายรวม', derived.totalCost)}
       ${card('ต้นทุนรวม (บาท/ตัน)', derived.costPerTonProduced, '#7c3aed', 2)}
-      ${card('รายได้ขายจริง', derived.revenueSold)}
-      ${card('กำไร(ขาดทุน) ขายจริง', derived.profitSold, derived.profitSold>=0?'#16a34a':'#dc2626')}
-      ${card('รายได้ฐานผลิต', derived.revenueProduced)}
-      ${card('กำไร(ขาดทุน) ฐานผลิต', derived.profitProduced, derived.profitProduced>=0?'#16a34a':'#dc2626')}
+      ${card('รายได้ขายจริง', derived.revenueSold, BLUE, 0, BLUE)}
+      ${card('กำไร(ขาดทุน) ขายจริง', derived.profitSold, derived.profitSold>=0?'#16a34a':'#dc2626', 0, BLUE)}
+      ${card('รายได้ฐานผลิต', derived.revenueProduced, AMBER, 0, AMBER)}
+      ${card('กำไร(ขาดทุน) ฐานผลิต', derived.profitProduced, derived.profitProduced>=0?'#16a34a':'#dc2626', 0, AMBER)}
     </div>`;
   }
 
@@ -12423,10 +12429,11 @@ async function loadCostDashData() {
     const prodInput = (products||[]).map(p => ({ stone_type: p.stone_type, price_per_ton: p.price_per_ton, qty_sold_ton: Number(p.qty_sold_ton)||0, qty_produced_ton: Number(p.qty_produced_ton)||0 }));
     const derived = calcCostMonthDerived(groups, prodInput);
 
-    const card = (label, value, color, decimals) => `<div class="rounded-2xl p-4" style="background:rgba(15,23,42,.6);border:1px solid rgba(255,255,255,.08)">
+    const card = (label, value, color, decimals, accent) => `<div class="rounded-2xl p-4" style="background:rgba(15,23,42,.6);border:1px solid rgba(255,255,255,.08);${accent ? `border-left:4px solid ${accent}` : ''}">
       <div class="text-xs dash-dark-text-muted mb-1">${label}</div>
       <div class="text-xl font-bold" style="color:${color||'#f1f5f9'}">${fmtNum(value,decimals??0)}</div>
     </div>`;
+    const BLUE_D = '#60a5fa', AMBER_D = '#fbbf24';
 
     const groupTableHtml = derived.groupTotals.map(g => `<div class="rounded-2xl p-4" style="background:rgba(15,23,42,.6);border:1px solid rgba(255,255,255,.08)">
       <div class="text-sm font-semibold dash-dark-text mb-2">${escapeHtml(g.name)} <span class="text-xs dash-dark-text-muted font-normal">(${fmtNum(g.total,0)} บาท · ${fmtNum(g.perTon,2)} บาท/ตัน)</span></div>
@@ -12443,8 +12450,8 @@ async function loadCostDashData() {
         <thead><tr class="border-b border-secondary-600">
           <th class="px-2 py-1.5 text-left dash-dark-text-muted">สินค้า</th>
           <th class="px-2 py-1.5 text-right dash-dark-text-muted">ราคา</th>
-          <th class="px-2 py-1.5 text-right dash-dark-text-muted">ขายจริง(ตัน)</th>
-          <th class="px-2 py-1.5 text-right dash-dark-text-muted">ผลิต(ตัน)</th>
+          <th class="px-2 py-1.5 text-right" style="color:#60a5fa">ขายจริง(ตัน)</th>
+          <th class="px-2 py-1.5 text-right" style="color:#fbbf24">ผลิต(ตัน)</th>
           <th class="px-2 py-1.5 text-right dash-dark-text-muted">ต้นทุนวัตถุดิบ(บาท/ตัน)</th>
           <th class="px-2 py-1.5 text-right dash-dark-text-muted">ต้นทุนเครื่องจักร(บาท/ตัน)</th>
           <th class="px-2 py-1.5 text-right dash-dark-text-muted">ต้นทุนผลิตภัณฑ์(บาท/ตัน)</th>
@@ -12465,10 +12472,10 @@ async function loadCostDashData() {
       <div class="grid grid-cols-2 lg:grid-cols-6 gap-3">
         ${card('ค่าใช้จ่ายรวม', derived.totalCost)}
         ${card('ต้นทุนรวม (บาท/ตัน)', derived.costPerTonProduced, '#c4b5fd', 2)}
-        ${card('รายได้ขายจริง', derived.revenueSold)}
-        ${card('กำไร(ขาดทุน) ขายจริง', derived.profitSold, derived.profitSold>=0?'#4ade80':'#f87171')}
-        ${card('รายได้ฐานผลิต', derived.revenueProduced)}
-        ${card('กำไร(ขาดทุน) ฐานผลิต', derived.profitProduced, derived.profitProduced>=0?'#4ade80':'#f87171')}
+        ${card('รายได้ขายจริง', derived.revenueSold, BLUE_D, 0, BLUE_D)}
+        ${card('กำไร(ขาดทุน) ขายจริง', derived.profitSold, derived.profitSold>=0?'#4ade80':'#f87171', 0, BLUE_D)}
+        ${card('รายได้ฐานผลิต', derived.revenueProduced, AMBER_D, 0, AMBER_D)}
+        ${card('กำไร(ขาดทุน) ฐานผลิต', derived.profitProduced, derived.profitProduced>=0?'#4ade80':'#f87171', 0, AMBER_D)}
       </div>
       <div class="grid grid-cols-1 lg:grid-cols-2 gap-4">${groupTableHtml}</div>
       ${productTableHtml}
